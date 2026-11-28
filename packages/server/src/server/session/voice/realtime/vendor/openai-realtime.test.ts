@@ -601,6 +601,31 @@ describe("OpenAIRealtimeSession errors and close", () => {
     await server.nextClientEvent("input_audio_buffer.append");
   });
 
+  it("treats response.create during an active response as a recoverable error", async () => {
+    const { server, session } = await connectedHarness();
+    const error = waitForEvent(session, "error");
+    session.createResponse();
+    const create = await server.nextClientEvent("response.create");
+
+    server.sendEvent({
+      type: "error",
+      event_id: "s1",
+      error: {
+        type: "invalid_request_error",
+        code: "conversation_already_has_active_response",
+        message: "Conversation already has an active response in progress: resp_1.",
+        param: null,
+        event_id: create.event_id,
+      },
+    });
+
+    expect(await error).toMatchObject({
+      recoverable: true,
+      code: "conversation_already_has_active_response",
+      clientEventType: "response.create",
+    });
+  });
+
   it("reports an uncorrelated error with a null clientEventType", async () => {
     const { server, session } = await connectedHarness();
     const error = waitForEvent(session, "error");

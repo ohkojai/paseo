@@ -812,8 +812,16 @@ async function probe3And4(ctx: ProbeContext): Promise<{ p3: ProbeOutcome; p4: Pr
   };
 }
 
+// Audio is generated roughly 9x faster than real time, so only a very long answer keeps a
+// response active long enough to inject into or interrupt. No tools: the model must not delegate.
 const LONG_ANSWER_REQUEST =
-  "Please explain, slowly and in at least eight sentences, how unit tests differ from integration tests and end to end tests.";
+  "Give a very long, detailed spoken explanation, at least twenty sentences, of how unit tests differ from integration tests and end to end tests. Do not call any tools.";
+const LONG_ANSWER_INSTRUCTIONS =
+  "You are a talkative voice assistant. When a system message asks for a long explanation, speak at length.";
+
+function longAnswerConfig(ctx: ProbeContext): RealtimeVendorConnectConfig {
+  return ctx.connectConfig({ tools: [], instructions: LONG_ANSWER_INSTRUCTIONS });
+}
 
 async function startLongResponse(
   ctx: ProbeContext,
@@ -830,7 +838,7 @@ async function startLongResponse(
 async function probe5(ctx: ProbeContext): Promise<ProbeOutcome> {
   const session = ctx.newSession("a");
   try {
-    await ctx.connect(session, "a");
+    await ctx.connect(session, "a", longAnswerConfig(ctx));
   } catch (error) {
     return { status: "fail", observed: { connectError: describeConnectError(error) } };
   }
@@ -870,7 +878,7 @@ async function probe5(ctx: ProbeContext): Promise<ProbeOutcome> {
 async function probe6(ctx: ProbeContext): Promise<ProbeOutcome> {
   const session = ctx.newSession("a");
   try {
-    await ctx.connect(session, "a");
+    await ctx.connect(session, "a", longAnswerConfig(ctx));
   } catch (error) {
     return { status: "fail", observed: { connectError: describeConnectError(error) } };
   }
@@ -883,7 +891,7 @@ async function probe6(ctx: ProbeContext): Promise<ProbeOutcome> {
     };
   }
   const itemId = String(firstAudio.d?.itemId ?? "");
-  await sleep(1500);
+  await sleep(500);
   const bargeMark = tape.mark();
   await ctx.stream({ session, label: "a", pcm: await ctx.clip("stop") });
   const firstDone = await tape.waitFor(isV("responseDone"), 10_000, mark);

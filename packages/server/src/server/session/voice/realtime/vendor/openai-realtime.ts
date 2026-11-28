@@ -33,7 +33,6 @@ const CLIENT_EVENT = {
   inputAudioAppend: "input_audio_buffer.append",
   itemCreate: "conversation.item.create",
   responseCreate: "response.create",
-  // UNVERIFIED: field names item_id / content_index / audio_end_ms (docs summary only).
   itemTruncate: "conversation.item.truncate",
 } as const;
 
