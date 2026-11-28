@@ -23,11 +23,44 @@ const MODEL_MAX_CHARS = 100;
 const PERMISSION_LIST_MAX = 10;
 const PERMISSION_LINE_MAX_CHARS = 400;
 const ERROR_MAX_CHARS = 300;
+const GUIDE_TEXT_MAX_CHARS = 1200;
+const ELLIPSIS = "\u2026";
 
 /** Mirrors GPT-Live's `session.start.input` message shape; reconciled with the vendor type later. */
 export interface LiveInputItem {
   role: "developer" | "user" | "assistant";
   text: string;
+}
+
+/** The cap on the text inside a say/tell guide, after escaping. A guide may not exceed 500 tokens. */
+export const LIVE_GUIDE_TEXT_MAX_CHARS = GUIDE_TEXT_MAX_CHARS;
+
+function escapeGuideText(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** Single-lined, escaped so the text cannot close the `<say>` tag, capped without cutting an entity. */
+function prepareGuideText(text: string): string {
+  const escaped = escapeGuideText(text.replace(/\s+/g, " ").trim());
+  const cut = truncateText(escaped, GUIDE_TEXT_MAX_CHARS);
+  if (cut === escaped) {
+    return escaped;
+  }
+  return `${cut.slice(0, -1).replace(/&[a-z]{0,3}$/, "")}${ELLIPSIS}`;
+}
+
+/**
+ * A `guide` (`session.instructions.append`) that GPT-Live speaks verbatim, once the model and the
+ * user are both quiet. Used for what must not be paraphrased: permission requests and decisions,
+ * errors. `<`, `>` and `&` in `text` are escaped.
+ */
+export function buildSayGuide(text: string): string {
+  return `Read the following exactly, without an introduction or explanation: <say>${prepareGuideText(text)}</say>`;
+}
+
+/** A `guide` asking the model to tell the user something in its own short words. Quotes become `'`. */
+export function buildTellGuide(text: string): string {
+  return `Tell the user now, in one or two short sentences: "${prepareGuideText(text).replace(/"/g, "'")}"`;
 }
 
 function singleLine(text: string, maxChars: number): string {
@@ -51,6 +84,7 @@ export function buildLiveInstructions(input: RealtimeInstructionsInput): string 
     "Do not delegate when: greetings, small talk, clarifying questions, status questions answerable from the notes you received.",
     "Delegate to the backend before giving an answer that depends on backend work. Do not guess the result while waiting.",
     "Never state repository facts from memory.",
+    "Never say that you approved, denied, ran or changed anything yourself. The system reports results and approvals.",
     "",
     "Speaking: Keep spoken replies brief, one or two sentences. Do not read code, paths or diffs aloud; summarize them.",
     "When you receive results or notes from the agent, relay them in your own words. Progress notes are silent context: answer status questions from them, and do not narrate progress unprompted.",

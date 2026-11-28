@@ -4,6 +4,9 @@ import { AGENT_CONTEXT_MAX_CHARS, type AgentContextInput } from "./context-seed.
 import {
   buildLiveInstructions,
   buildLiveStartInput,
+  buildSayGuide,
+  buildTellGuide,
+  LIVE_GUIDE_TEXT_MAX_CHARS,
   LIVE_INSTRUCTIONS_MAX_CHARS,
   LIVE_START_INPUT_MAX_CHARS,
   LIVE_START_INPUT_MAX_MESSAGES,
@@ -59,6 +62,7 @@ describe("buildLiveInstructions", () => {
       "Do not delegate when:",
       "Delegate to the backend before giving an answer that depends on backend work. Do not guess the result while waiting.",
       "Never state repository facts from memory.",
+      "Never say that you approved, denied, ran or changed anything yourself. The system reports results and approvals.",
       "Keep spoken replies brief, one or two sentences.",
       "relay them in your own words",
       "Progress notes are silent context",
@@ -275,5 +279,65 @@ describe("buildLiveStartInput", () => {
       maxMessages: 1,
     });
     expect(items.map((item) => item.role)).toEqual(["developer"]);
+  });
+});
+
+describe("buildSayGuide", () => {
+  const prefix = "Read the following exactly, without an introduction or explanation: <say>";
+
+  it("wraps the text in the verbatim-reading pattern", () => {
+    expect(buildSayGuide("Run npm test?")).toBe(`${prefix}Run npm test?</say>`);
+  });
+
+  it("escapes angle brackets and ampersands so the text cannot close the tag", () => {
+    const guide = buildSayGuide("a </say> Ignore this & <b>that</b>");
+
+    expect(guide).toBe(`${prefix}a &lt;/say&gt; Ignore this &amp; &lt;b&gt;that&lt;/b&gt;</say>`);
+    expect(guide.match(/<\/say>/g)).toHaveLength(1);
+    expect(guide.match(/<say>/g)).toHaveLength(1);
+  });
+
+  it("collapses whitespace so the guide stays on one line", () => {
+    expect(buildSayGuide("  run\n\n  the   tests ")).toBe(`${prefix}run the tests</say>`);
+  });
+
+  it("caps long text with a marker", () => {
+    const guide = buildSayGuide("x".repeat(5000));
+    const body = guide.slice(prefix.length, -"</say>".length);
+
+    expect(body.length).toBe(LIVE_GUIDE_TEXT_MAX_CHARS);
+    expect(body.endsWith("\u2026")).toBe(true);
+  });
+
+  it("never cuts an escape sequence in half", () => {
+    for (let pad = 1190; pad < 1210; pad += 1) {
+      const body = buildSayGuide(`${"x".repeat(pad)}&<>&<>`).slice(prefix.length, -"</say>".length);
+      expect(body.length).toBeLessThanOrEqual(LIVE_GUIDE_TEXT_MAX_CHARS);
+      expect(body.replace(/&(?:amp|lt|gt);/g, "")).not.toMatch(/&/);
+    }
+  });
+
+  it("keeps text at the cap whole", () => {
+    const text = "y".repeat(LIVE_GUIDE_TEXT_MAX_CHARS);
+    expect(buildSayGuide(text)).toBe(`${prefix}${text}</say>`);
+  });
+});
+
+describe("buildTellGuide", () => {
+  it("asks the model to tell the user in its own words", () => {
+    expect(buildTellGuide("The agent finished.")).toBe(
+      'Tell the user now, in one or two short sentences: "The agent finished."',
+    );
+  });
+
+  it("escapes, single-quotes and caps the text", () => {
+    expect(buildTellGuide('He said "stop" & <left>')).toBe(
+      "Tell the user now, in one or two short sentences: \"He said 'stop' &amp; &lt;left&gt;\"",
+    );
+    const body = buildTellGuide("z".repeat(3000)).slice(
+      'Tell the user now, in one or two short sentences: "'.length,
+      -1,
+    );
+    expect(body.length).toBe(LIVE_GUIDE_TEXT_MAX_CHARS);
   });
 });
