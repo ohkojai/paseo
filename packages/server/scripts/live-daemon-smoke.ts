@@ -24,6 +24,7 @@ import { createDaemonTestContext } from "../src/server/test-utils/daemon-test-co
 import { createTestAgentClients } from "../src/server/test-utils/fake-agent-client.js";
 
 const WALL_CLOCK_CAP_MS = 3 * 60 * 1000;
+const MODEL = "gpt-live-1.1";
 const UPSTREAM_URL = "wss://api.openai.com/v1/live/sessions";
 const TTS_URL = "https://api.openai.com/v1/audio/speech";
 const TTS_USD_PER_MILLION_CHARS = 15;
@@ -632,28 +633,29 @@ async function sectionC(h: Harness): Promise<void> {
     () => observed.permissionRequestedAt.length > requestedBefore,
   );
   if (requestedT === null) return;
+  const requestEventT = observed.permissionRequestedAt[requestedBefore];
   await waitFor("C announcement sent", 20_000, () =>
     wire.events.some(
-      (e) => e.t > requestedT && e.dir === "c2s" && e.type === "session.instructions.append",
+      (e) => e.t >= requestEventT && e.dir === "c2s" && e.type === "session.instructions.append",
     ),
   );
   const announce = wire.events.find(
-    (e) => e.t > requestedT && e.dir === "c2s" && e.type === "session.instructions.append",
+    (e) => e.t >= requestEventT && e.dir === "c2s" && e.type === "session.instructions.append",
   );
-  const announceT = announce?.t ?? requestedT;
+  const announceT = announce?.t ?? requestEventT;
   const firstAudioT = await waitFor("C permission announcement", 20_000, () =>
     observed.audio.some((frame) => frame.t > announceT),
   );
   await waitQuiet(observed, 1500, 15_000);
   emit("C.announcement", {
-    announceSentAfterRequestMs: announce ? announce.t - requestedT : null,
+    announceSentAfterRequestMs: announce ? announce.t - requestEventT : null,
     announceContent: announce?.detail?.content ?? null,
     firstAudioAfterAnnounceMs: firstAudioT === null ? null : firstAudioT - announceT,
     ...audioStats(
       observed.audio.filter((frame) => frame.t > announceT),
       now() - announceT,
     ),
-    assistantTexts: assistantTextSince(observed, requestedT),
+    assistantTexts: assistantTextSince(observed, requestEventT),
   });
   const yesSend = await h.mic.speak(h.clips.yes);
   const decidedT = await waitFor(
@@ -661,11 +663,19 @@ async function sectionC(h: Harness): Promise<void> {
     20_000,
     () => observed.resolutions.length > resolvedBefore,
   );
-  await waitFor("C spoken confirmation", 15_000, () =>
-    wireSince(wire, yesSend.endT, "c2s", "session.instructions.append").some((event) =>
-      String(event.detail?.content).includes("Approved."),
-    ),
-  );
+  const isApproved = (event: WireEvent): boolean =>
+    event.t > yesSend.endT &&
+    event.dir === "c2s" &&
+    event.type === "session.instructions.append" &&
+    String(event.detail?.content).includes("Approved.");
+  await waitFor("C confirmation sent", 15_000, () => wire.events.some(isApproved));
+  const confirmT = wire.events.find(isApproved)?.t ?? null;
+  const confirmAudioT =
+    confirmT === null
+      ? null
+      : await waitFor("C confirmation spoken", 15_000, () =>
+          observed.audio.some((frame) => frame.t > confirmT),
+        );
   await waitQuiet(observed, 2500, 15_000);
   const resolutions = observed.resolutions.slice(resolvedBefore);
   emit("C.approval", {
@@ -676,8 +686,14 @@ async function sectionC(h: Harness): Promise<void> {
     userTranscript: wireSince(wire, yesSend.startT, "s2c", "session.input_transcript.delta")
       .map((event) => event.detail?.delta)
       .join(""),
-    confirmationAudioFrames: observed.audio.filter((frame) => frame.t > (decidedT ?? yesSend.endT))
-      .length,
+    confirmationSentAfterDecisionMs:
+      confirmT === null || decidedT === null ? null : confirmT - decidedT,
+    confirmationFirstAudioAfterSentMs:
+      confirmT === null || confirmAudioT === null ? null : confirmAudioT - confirmT,
+    confirmationAudio: audioStats(
+      observed.audio.filter((frame) => frame.t > (confirmT ?? yesSend.endT)),
+      now() - (confirmT ?? yesSend.endT),
+    ),
     assistantTexts: assistantTextSince(observed, yesSend.startT),
     sent: wireSince(wire, yesSend.startT, "c2s").filter((event) => event.type.endsWith(".append")),
   });
@@ -709,6 +725,7 @@ async function main(): Promise<void> {
     engine: "realtime",
     voiceModeEnabled: true,
     enabled: true,
+    model: MODEL,
     baseUrl: wire.url,
     maxSessionMs: 170_000,
     idleTimeoutMs: 100_000,
