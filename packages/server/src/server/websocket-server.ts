@@ -103,6 +103,7 @@ import type { ServiceProxySubsystem } from "./service-proxy.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import type { SpeechReadinessSnapshot, SpeechService } from "./speech/speech-runtime.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "./voice-types.js";
+import { RealtimeAgentClaims } from "./session/voice/realtime/realtime-agent-claims.js";
 import {
   computeNotificationPlan,
   isPushEligibleAttentionReason,
@@ -655,6 +656,7 @@ export class VoiceAssistantWebSocketServer {
     finalTimeoutMs?: number;
   } | null;
   private readonly voiceSpeakHandlers = new Map<string, VoiceSpeakHandler>();
+  private readonly realtimeAgentClaims = new RealtimeAgentClaims();
   private readonly voiceCallerContexts = new Map<string, VoiceCallerContext>();
   private readonly workspaceSetupObservation = new WorkspaceSetupObservation();
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
@@ -1811,6 +1813,7 @@ export class VoiceAssistantWebSocketServer {
       voice: {
         turnDetection: () => this.speech?.resolveTurnDetection() ?? null,
         getRealtimeConfig: () => this.speech?.getRealtimeConfig() ?? null,
+        claimRealtimeAgent: (agentId) => this.realtimeAgentClaims.claim(agentId),
       },
       voiceBridge: {
         registerVoiceSpeakHandler: (agentId, handler) => {

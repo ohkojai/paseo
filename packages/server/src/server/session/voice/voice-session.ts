@@ -87,17 +87,45 @@ class VoiceFeatureUnavailableError extends Error {
   }
 }
 
-/** The realtime vendor refused the first connection. The message is the vendor's, safe to show. */
-class RealtimeVoiceStartError extends Error {
+/** A refused realtime activation. The message is safe to show the user. */
+class RealtimeVoiceRefusal extends Error {
   readonly reasonCode: string;
   readonly retryable: boolean;
 
+  constructor(params: {
+    message: string;
+    reasonCode: string;
+    retryable: boolean;
+    cause?: unknown;
+  }) {
+    super(params.message, params.cause === undefined ? undefined : { cause: params.cause });
+    this.name = "RealtimeVoiceRefusal";
+    this.reasonCode = params.reasonCode;
+    this.retryable = params.retryable;
+  }
+}
+
+/** The realtime vendor refused the first connection. The message is the vendor's. */
+class RealtimeVoiceStartError extends RealtimeVoiceRefusal {
   constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : "Failed to start realtime voice", { cause });
-    this.name = "RealtimeVoiceStartError";
     const code = isLiveVendorError(cause) ? cause.code : "connect_failed";
-    this.reasonCode = `realtime_${code}`;
-    this.retryable = !["auth_failed", "quota_exhausted", "session_config_rejected"].includes(code);
+    super({
+      message: cause instanceof Error ? cause.message : "Failed to start realtime voice",
+      reasonCode: `realtime_${code}`,
+      retryable: !["auth_failed", "quota_exhausted", "session_config_rejected"].includes(code),
+      cause,
+    });
+  }
+}
+
+/** Another client session already runs a realtime engine for this agent. */
+class RealtimeAgentBusyError extends RealtimeVoiceRefusal {
+  constructor() {
+    super({
+      message: "Voice is already active for this agent in another session",
+      reasonCode: "realtime_agent_busy",
+      retryable: true,
+    });
   }
 }
 
@@ -162,6 +190,11 @@ export interface VoiceSessionRealtimeOptions {
   /** The engine is chosen from this on each activation; null keeps the cascaded engine. */
   getConfig(): ResolvedRealtimeVoiceConfig | null;
   createEngine(params: CreateRealtimeEngineParams): RealtimeVoiceEngine;
+  /**
+   * Claims the agent for this session's engine across the daemon. Returns the release function,
+   * or null when another session already runs an engine for the agent.
+   */
+  claimAgent?(agentId: string): (() => void) | null;
 }
 
 export interface VoiceSessionOptions {
@@ -249,6 +282,7 @@ export class VoiceSession {
   // The engine ended itself while the client still believes voice is on. Stray mic chunks are
   // dropped until the client sends set_voice_mode, instead of falling into the buffered STT path.
   private realtimeEnded = false;
+  private releaseRealtimeClaim: (() => void) | null = null;
 
   constructor(options: VoiceSessionOptions) {
     const { host, logger, sessionId, sttLanguage, tts, stt, voice, voiceBridge, dictation } =
@@ -359,7 +393,7 @@ export class VoiceSession {
   private getVoiceFeatureUnavailableResponseMetadata(
     error: unknown,
   ): VoiceFeatureUnavailableResponseMetadata {
-    if (error instanceof RealtimeVoiceStartError) {
+    if (error instanceof RealtimeVoiceRefusal) {
       return { reasonCode: error.reasonCode, retryable: error.retryable };
     }
     if (!(error instanceof VoiceFeatureUnavailableError)) {
@@ -591,6 +625,11 @@ export class VoiceSession {
     agentId: string,
   ): Promise<void> {
     if (!this.realtime) throw new Error("Realtime voice is not available on this daemon");
+    if (this.realtime.claimAgent) {
+      const release = this.realtime.claimAgent(agentId);
+      if (!release) throw new RealtimeAgentBusyError();
+      this.releaseRealtimeClaim = release;
+    }
     const engine: RealtimeVoiceEngine = this.realtime.createEngine({
       agentId,
       config,
@@ -606,6 +645,7 @@ export class VoiceSession {
       engine.cleanup();
       this.realtimeEngine = null;
       this.voiceModeAgentId = null;
+      this.releaseClaim();
       throw new RealtimeVoiceStartError(error);
     }
   }
@@ -621,6 +661,7 @@ export class VoiceSession {
     );
     this.realtimeEngine = null;
     this.voiceModeAgentId = null;
+    this.releaseClaim();
     this.isVoiceMode = false;
     this.realtimeEnded = true;
     this.emit({
@@ -633,6 +674,12 @@ export class VoiceSession {
         metadata: { voiceEnded: true, reasonCode: reason.code },
       },
     });
+  }
+
+  private releaseClaim(): void {
+    const release = this.releaseRealtimeClaim;
+    this.releaseRealtimeClaim = null;
+    release?.();
   }
 
   private parseVoiceTargetAgentId(rawId: string, source: string): string {
@@ -688,6 +735,7 @@ export class VoiceSession {
       // Nothing was registered or reloaded for this engine, so there is nothing to restore.
       this.realtimeEngine = null;
       this.voiceModeAgentId = null;
+      this.releaseClaim();
       engine.stop("disabled");
       return;
     }
@@ -1511,6 +1559,7 @@ export class VoiceSession {
     const failures: unknown[] = [];
     for (const cleanup of [
       () => this.realtimeEngine?.cleanup(),
+      () => this.releaseClaim(),
       () => this.ttsManager.cleanup(),
       () => this.sttManager.cleanup(),
       () => this.dictationStreamManager.cleanupAll(),

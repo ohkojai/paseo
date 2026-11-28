@@ -633,6 +633,7 @@ export interface SessionOptions {
   voice?: {
     turnDetection?: Resolvable<TurnDetectionProvider | null>;
     getRealtimeConfig?: () => ResolvedRealtimeVoiceConfig | null;
+    claimRealtimeAgent?: (agentId: string) => (() => void) | null;
   };
   voiceBridge?: {
     registerVoiceSpeakHandler?: (agentId: string, handler: VoiceSpeakHandler) => void;
@@ -1469,6 +1470,7 @@ export class Session {
     if (!getConfig) return undefined;
     return {
       getConfig,
+      ...(voice.claimRealtimeAgent ? { claimAgent: voice.claimRealtimeAgent } : {}),
       createEngine: createRealtimeEngineFactory({
         agentManager: this.agentManager,
         host: createRealtimeAgentHost({

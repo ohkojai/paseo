@@ -21,6 +21,7 @@ import {
   type VoiceSessionOptions,
 } from "./voice-session.js";
 import { baseConfig } from "./realtime/test-utils/live-voice-harness.js";
+import { RealtimeAgentClaims } from "./realtime/realtime-agent-claims.js";
 import type { CreateRealtimeEngineParams } from "./realtime/realtime-engine-factory.js";
 import { LiveVendorError } from "./realtime/vendor/live-vendor.js";
 
@@ -114,7 +115,13 @@ interface Setup {
   config: { current: ResolvedRealtimeVoiceConfig };
 }
 
-function setup(options: { engine?: "realtime" | "cascaded"; cascaded?: boolean } = {}): Setup {
+function setup(
+  options: {
+    engine?: "realtime" | "cascaded";
+    cascaded?: boolean;
+    claims?: RealtimeAgentClaims;
+  } = {},
+): Setup {
   const engines: ScriptedEngine[] = [];
   const emitted: SessionOutboundMessage[] = [];
   const calls: string[] = [];
@@ -154,6 +161,9 @@ function setup(options: { engine?: "realtime" | "cascaded"; cascaded?: boolean }
     },
     realtime: {
       getConfig: () => config.current,
+      ...(options.claims
+        ? { claimAgent: (agentId) => options.claims?.claim(agentId) ?? null }
+        : {}),
       createEngine: (params) => {
         const engine = new ScriptedEngine(params);
         engine.startError = nextStartError.current;
@@ -348,7 +358,10 @@ describe("VoiceSession with the realtime engine", () => {
     );
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatchObject({
-      payload: { content: "Voice mode ended after inactivity.", metadata: { voiceEnded: true } },
+      payload: {
+        content: "Voice mode ended after inactivity.",
+        metadata: { voiceEnded: true, reasonCode: "idle" },
+      },
     });
     expect(calls).toEqual([`load:${AGENT_A}`]);
 
@@ -398,6 +411,113 @@ describe("VoiceSession with the realtime engine", () => {
     engines[0].params.emit({ type: "voice_input_state", payload: { isSpeaking: true } });
 
     expect(emitted).toContainEqual({ type: "voice_input_state", payload: { isSpeaking: true } });
+  });
+});
+
+describe("VoiceSession realtime agent claims", () => {
+  function twoSessions() {
+    const claims = new RealtimeAgentClaims();
+    return { claims, first: setup({ claims }), second: setup({ claims }) };
+  }
+
+  test("a second session is refused while another session runs the agent's engine", async () => {
+    const { first, second } = twoSessions();
+    await first.voice.handleSetVoiceMode(true, AGENT_A, "req-1");
+
+    await second.voice.handleSetVoiceMode(true, AGENT_A, "req-2");
+
+    expect(responses(second.emitted)).toEqual([
+      {
+        requestId: "req-2",
+        enabled: false,
+        agentId: null,
+        accepted: false,
+        error: "Voice is already active for this agent in another session",
+        reasonCode: "realtime_agent_busy",
+        retryable: true,
+      },
+    ]);
+    expect(second.engines).toHaveLength(0);
+    expect(second.voice.isActiveForAgent(AGENT_A)).toBe(false);
+    expect(first.voice.isActiveForAgent(AGENT_A)).toBe(true);
+    expect(first.engines[0].calls).toEqual(["start"]);
+  });
+
+  test("a different agent is not blocked", async () => {
+    const { first, second } = twoSessions();
+    await first.voice.handleSetVoiceMode(true, AGENT_A);
+
+    await second.voice.handleSetVoiceMode(true, AGENT_B, "req-1");
+
+    expect(responses(second.emitted)[0]).toMatchObject({ accepted: true });
+  });
+
+  test("turning voice off frees the agent for another session", async () => {
+    const { first, second } = twoSessions();
+    await first.voice.handleSetVoiceMode(true, AGENT_A);
+    await first.voice.handleSetVoiceMode(false);
+
+    await second.voice.handleSetVoiceMode(true, AGENT_A, "req-1");
+
+    expect(responses(second.emitted)[0]).toMatchObject({ accepted: true });
+  });
+
+  test("switching to another agent frees the first one", async () => {
+    const { first, second } = twoSessions();
+    await first.voice.handleSetVoiceMode(true, AGENT_A);
+    await first.voice.handleSetVoiceMode(true, AGENT_B);
+
+    await second.voice.handleSetVoiceMode(true, AGENT_A, "req-1");
+
+    expect(responses(second.emitted)[0]).toMatchObject({ accepted: true });
+  });
+
+  test("the engine ending itself frees the agent", async () => {
+    const { first, second } = twoSessions();
+    await first.voice.handleSetVoiceMode(true, AGENT_A);
+    first.engines[0].params.onEnded({ code: "idle", message: "Ended." });
+
+    await second.voice.handleSetVoiceMode(true, AGENT_A, "req-1");
+
+    expect(responses(second.emitted)[0]).toMatchObject({ accepted: true });
+  });
+
+  test("a start the vendor rejects frees the agent", async () => {
+    const { first, second } = twoSessions();
+    first.nextStartError.current = new LiveVendorError("auth_failed", "Rejected.");
+    await first.voice.handleSetVoiceMode(true, AGENT_A, "req-1");
+
+    await second.voice.handleSetVoiceMode(true, AGENT_A, "req-2");
+
+    expect(responses(second.emitted)[0]).toMatchObject({ accepted: true });
+  });
+
+  test("cleanup and cancel free the agent", async () => {
+    const { first, second } = twoSessions();
+    await first.voice.handleSetVoiceMode(true, AGENT_A);
+    first.voice.cancel();
+
+    await second.voice.handleSetVoiceMode(true, AGENT_A, "req-1");
+    await second.voice.cleanup();
+    const third = setup({ claims: first.claims });
+    await third.voice.handleSetVoiceMode(true, AGENT_A, "req-2");
+
+    expect(responses(second.emitted)[0]).toMatchObject({ accepted: true });
+    expect(responses(third.emitted)[0]).toMatchObject({ accepted: true });
+  });
+
+  test("enabling the same agent again in the owning session keeps its claim", async () => {
+    const { first, second } = twoSessions();
+    await first.voice.handleSetVoiceMode(true, AGENT_A);
+    await first.voice.handleSetVoiceMode(true, AGENT_A);
+
+    await second.voice.handleSetVoiceMode(true, AGENT_A, "req-1");
+
+    expect(first.engines).toHaveLength(1);
+    expect(responses(second.emitted)[0]).toMatchObject({
+      accepted: false,
+      reasonCode: "realtime_agent_busy",
+    });
   });
 });
 
