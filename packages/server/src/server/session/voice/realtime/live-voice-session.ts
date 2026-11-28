@@ -43,7 +43,7 @@ import { LiveEventBridge } from "./live-event-bridge.js";
 import { buildLiveInstructions, buildLiveStartInput } from "./live-instructions.js";
 import { LocalSpeechDetector, LOCAL_SPEECH_SAMPLE_RATE_HZ } from "./local-speech-detector.js";
 import { OutputPacer, type PacedAudioChunk } from "./output-pacer.js";
-import { OutputSpeechGate } from "./output-speech-gate.js";
+import { OUTPUT_GATE_FRAME_BYTES, OutputSpeechGate } from "./output-speech-gate.js";
 import type { ResolvedRealtimeVoiceConfig } from "./realtime-config.js";
 import type { RealtimeAgentContextSource } from "./realtime-agent-host.js";
 import type { RealtimeAgentHost } from "./realtime-agent-types.js";
@@ -215,6 +215,8 @@ export class LiveVoiceSession {
   private lastUserDeltaAt = Number.NEGATIVE_INFINITY;
   private bargeSquelch = false;
   private abortSquelch = false;
+  /** `gate.droppedMs` as of the last forwarded or squelched frame. */
+  private gateDroppedMsSeen = 0;
   private abortSquelchStartedAt = 0;
   private lastMicAt = 0;
   private silenceFilledMs = 0;
@@ -636,6 +638,7 @@ export class LiveVoiceSession {
     this.bargeSquelch = false;
     this.abortSquelch = false;
     this.gate.reset();
+    this.gateDroppedMsSeen = 0;
     this.pacer.dropBacklog();
     this.pacer.release();
     this.upsampler.reset();
@@ -721,16 +724,26 @@ export class LiveVoiceSession {
 
   private onModelAudio(pcm24k: Buffer): void {
     const wasSpeaking = this.gate.isSpeaking;
-    const frames = this.gate.process(pcm24k);
-    const speaking = this.gate.isSpeaking;
-    if (speaking) {
-      this.idleGuard.touch();
-    }
     const squelched = this.isSquelching();
-    if (!squelched) {
+    // One gate frame at a time, so dropped silence is put back in front of the frame it preceded.
+    for (let offset = 0; offset < pcm24k.length; offset += OUTPUT_GATE_FRAME_BYTES) {
+      const frames = this.gate.process(pcm24k.subarray(offset, offset + OUTPUT_GATE_FRAME_BYTES));
+      if (frames.length === 0 && !squelched) {
+        continue;
+      }
+      const droppedMs = this.gate.droppedMs - this.gateDroppedMsSeen;
+      this.gateDroppedMsSeen = this.gate.droppedMs;
+      if (squelched) {
+        continue;
+      }
+      this.pacer.pushSilence(droppedMs);
       for (const frame of frames) {
         this.pacer.push(frame);
       }
+    }
+    const speaking = this.gate.isSpeaking;
+    if (speaking) {
+      this.idleGuard.touch();
     }
     if (!wasSpeaking && speaking && !squelched) {
       this.bridge?.onModelSpeechStarted();

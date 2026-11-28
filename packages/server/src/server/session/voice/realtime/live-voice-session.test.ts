@@ -214,20 +214,36 @@ describe("model audio", () => {
     h.streamModel(1000, "quiet");
 
     const chunks = audioOutputs(h.emitted);
-    // One 100 ms pre-roll frame, 600 ms of speech, and 300 ms of hangover, in 300 ms chunks.
-    expect(chunks.map(({ chunkIndex, isLastChunk }) => ({ chunkIndex, isLastChunk }))).toEqual([
-      { chunkIndex: 0, isLastChunk: false },
-      { chunkIndex: 1, isLastChunk: false },
-      { chunkIndex: 2, isLastChunk: false },
-      { chunkIndex: 3, isLastChunk: true },
-    ]);
+    expect(chunks.length).toBeGreaterThan(1);
     expect(new Set(chunks.map((chunk) => chunk.groupId))).toEqual(new Set(["id-1"]));
-    expect(chunks.map((chunk) => chunk.id)).toEqual(["id-1:0", "id-1:1", "id-1:2", "id-1:3"]);
+    expect(chunks.map((chunk) => chunk.id)).toEqual(chunks.map((_, index) => `id-1:${index}`));
+    expect(chunks.map((chunk) => chunk.isLastChunk)).toEqual(
+      chunks.map((_, index) => index === chunks.length - 1),
+    );
     for (const chunk of chunks) {
       expect(chunk.format).toBe("pcm");
       expect(chunk.isVoiceMode).toBe(true);
     }
-    expect(Buffer.from(chunks[0].audio, "base64")).toHaveLength(14_400);
+    // One 100 ms pre-roll frame, 600 ms of speech, and 300 ms of hangover.
+    const bytes = chunks.map((chunk) => Buffer.from(chunk.audio, "base64").length);
+    expect(bytes.reduce((sum, length) => sum + length, 0)).toBe(1000 * 48);
+    expect(bytes[0]).toBeGreaterThanOrEqual(300 * 48);
+  });
+
+  it("keeps a short pause inside an answer at its real length and in one group", async () => {
+    const h = await startedHarness();
+
+    h.streamModel(100, "quiet");
+    h.streamModel(2000, "loud");
+    // 300 ms of hangover is forwarded, 200 ms is dropped, 100 ms is the next pre-roll.
+    h.streamModel(600, "quiet");
+    h.streamModel(2000, "loud");
+    h.streamModel(2000, "quiet");
+
+    const chunks = audioOutputs(h.emitted);
+    expect(new Set(chunks.map((chunk) => chunk.groupId))).toEqual(new Set(["id-1"]));
+    const bytes = chunks.reduce((sum, chunk) => sum + Buffer.from(chunk.audio, "base64").length, 0);
+    expect(bytes).toBe((100 + 2000 + 600 + 2000 + 300) * 48);
   });
 
   it("keeps the model speaking until the client has played every chunk", async () => {
@@ -284,6 +300,9 @@ describe("barge-in", () => {
     const chunks = audioOutputs(h.emitted);
     expect(chunks.length).toBeGreaterThan(chunksBefore);
     expect(chunks.slice(chunksBefore).every((chunk) => !chunk.isLastChunk)).toBe(true);
+    // The client forgot every group at the onset: the resumed audio must start a group it can play.
+    expect(chunks[chunksBefore].chunkIndex).toBe(0);
+    expect(chunks[chunksBefore].groupId).not.toBe(chunks[0].groupId);
     h.streamModel(400, "loud");
     expect(audioOutputs(h.emitted).length).toBeGreaterThan(chunks.length);
   });
@@ -294,19 +313,21 @@ describe("barge-in", () => {
 
     h.vendorEvent(userDelta("Wait, stop, do something else."));
 
-    const afterDrop = audioOutputs(h.emitted);
-    expect(afterDrop).toHaveLength(chunksBefore + 1);
-    expect(afterDrop[chunksBefore].isLastChunk).toBe(true);
+    // The client forgot every group at the onset, so the drop sends no marker for the old one.
+    expect(audioOutputs(h.emitted)).toHaveLength(chunksBefore);
     h.mic(micSilence(600));
     expect(voiceStates(h.emitted)).toEqual([true, false]);
     // The model keeps talking for a moment; none of it reaches the client.
     h.streamModel(900, "loud");
-    expect(audioOutputs(h.emitted)).toHaveLength(chunksBefore + 1);
+    expect(audioOutputs(h.emitted)).toHaveLength(chunksBefore);
     h.streamModel(400, "quiet");
-    // Its short acknowledgement after the squelch is forwarded.
+    // Its short acknowledgement after the squelch is forwarded, in a group the client can play.
     h.streamModel(300, "loud");
     h.streamModel(1000, "quiet");
-    expect(audioOutputs(h.emitted).length).toBeGreaterThan(chunksBefore + 1);
+    const answer = audioOutputs(h.emitted).slice(chunksBefore);
+    expect(answer.length).toBeGreaterThan(0);
+    expect(answer[0].chunkIndex).toBe(0);
+    expect(answer[0].groupId).not.toBe(audioOutputs(h.emitted)[0].groupId);
     expect(h.host.callsTo("interruptAgent")).toEqual([]);
   });
 
@@ -735,15 +756,16 @@ describe("transcript and overlay", () => {
     expect(h.emitted.map((message) => message.type)).not.toContain("transcription_result");
   });
 
-  it("writes unmodified frames: a loud frame is exactly what the vendor sent", async () => {
+  it("forwards the vendor's audio unmodified apart from the 5 ms edge fades", async () => {
     const h = await startedHarness();
 
     h.vendorEvent({ type: "audio", pcm24k: modelFrames(300, "loud") });
     h.streamModel(1000, "quiet");
 
     const [first] = audioOutputs(h.emitted);
-    expect(Buffer.from(first.audio, "base64").subarray(0, 4)).toEqual(
-      modelFrames(100, "loud").subarray(0, 4),
+    const fadeBytes = 5 * 48;
+    expect(Buffer.from(first.audio, "base64").subarray(fadeBytes, fadeBytes + 4)).toEqual(
+      modelFrames(100, "loud").subarray(fadeBytes, fadeBytes + 4),
     );
   });
 });
