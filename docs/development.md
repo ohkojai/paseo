@@ -358,6 +358,18 @@ The supervisor rotates `daemon.log`. Persisted `log.file.rotate` settings in
 `PASEO_LOG_ROTATE_SIZE` and `PASEO_LOG_ROTATE_COUNT` env vars override the
 defaults. The default rotation is `10m` x `3` files everywhere.
 
+### GPT-Live output audio timing
+
+Set `PASEO_REALTIME_AUDIO_DEBUG=1` before launching the daemon to log the timing of every GPT-Live
+output chunk (`Live voice audio chunk`: `chunkMs`, `leadMs`, `pendingMs`) and of every app
+acknowledgement (`Live voice audio played`: `lagMs`, how much later than real-time playback the app
+finished). No audio is logged. A `lagMs` that grows across one answer means the app leaves gaps
+between chunks.
+
+To measure pacing against real GPT-Live output without a phone, record a session with
+`npx tsx packages/server/scripts/live-daemon-smoke.ts --sections D --record <dir>` (paid, a few
+cents) and analyse it with `npx tsx packages/server/scripts/live-audio-analysis.ts <dir>` (free).
+
 ### Git process pressure
 
 If Git refreshes consume too much CPU, disk, or antivirus capacity, especially on Windows, reduce

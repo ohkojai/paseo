@@ -1,5 +1,7 @@
 // Paid end-to-end probe of GPT-Live voice mode through the in-process daemon. It SPENDS REAL MONEY (a few cents).
-// Run: npx tsx packages/server/scripts/live-daemon-smoke.ts [--sections A,B,C] [--config <config.json>] [--dry-run]
+// Run: npx tsx packages/server/scripts/live-daemon-smoke.ts [--sections A,B,C,D] [--config <config.json>] [--record <dir>] [--dry-run]
+// --record <dir> writes the vendor audio frames and the forwarded `audio_output` chunks with their arrival
+// times (vendor.pcm/vendor.jsonl, forwarded.pcm/chunks.jsonl) for scripts/live-audio-analysis.ts.
 // Caps: 3 min wall clock, one live session, one attempt per section, no retries; the key is never printed.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -185,6 +187,7 @@ interface WireEvent {
 interface WireAudio {
   t: number;
   rms: number;
+  pcm: Buffer;
 }
 
 interface Wire {
@@ -300,7 +303,8 @@ async function startWire(params: { upstreamUrl: string }): Promise<Wire> {
       try {
         const event = JSON.parse(data.toString("utf8")) as Record<string, unknown>;
         if (event.type === "session.output_audio.delta") {
-          audio.push({ t: now(), rms: rmsOf(Buffer.from(String(event.delta), "base64")) });
+          const pcm = Buffer.from(String(event.delta), "base64");
+          audio.push({ t: now(), rms: rmsOf(pcm), pcm });
         } else if (event.type !== "session.usage.updated") {
           events.push({
             t: now(),
@@ -392,6 +396,10 @@ interface ClientAudio {
   t: number;
   ms: number;
   rms: number;
+  pcm: Buffer;
+  groupId: string;
+  chunkIndex: number;
+  isLast: boolean;
 }
 
 interface Observed {
@@ -699,11 +707,66 @@ async function sectionC(h: Harness): Promise<void> {
   });
 }
 
+/** Listens to an uninterrupted story so `--record` captures long continuous speech. */
+async function sectionD(h: Harness): Promise<void> {
+  const { observed } = h;
+  const storySend = await h.mic.speak(h.clips.story);
+  const audioBefore = observed.audio.length;
+  const speechT = await waitFor("D model starts the story", 25_000, () =>
+    observed.audio.slice(audioBefore).some((frame) => frame.rms >= LOUD_RMS),
+  );
+  if (speechT === null) {
+    emit("D.skipped", { reason: "the model never started speaking" });
+    return;
+  }
+  await waitQuiet(observed, 3000, 45_000);
+  const frames = observed.audio.slice(audioBefore);
+  emit("D.story", {
+    speechAfterClipEndMs: speechT - storySend.endT,
+    ...audioStats(frames, now() - speechT),
+  });
+}
+
 const SECTIONS: Record<string, { name: string; run: (h: Harness) => Promise<void> }> = {
   A: { name: "delegation and spoken follow-up", run: sectionA },
   B: { name: "interruption while the agent runs", run: sectionB },
   C: { name: "spoken permission approval", run: sectionC },
+  D: { name: "uninterrupted story for audio capture", run: sectionD },
 };
+
+/** No-op without `--record <dir>`. */
+function writeRecording(recordDir: string, wire: Wire, observed: Observed): void {
+  if (!recordDir) return;
+  const dir = path.resolve(recordDir);
+  mkdirSync(dir, { recursive: true });
+  let offset = 0;
+  const vendorIndex = wire.audio.map((frame) => {
+    const entry = { t: frame.t, offset, bytes: frame.pcm.length };
+    offset += frame.pcm.length;
+    return JSON.stringify(entry);
+  });
+  writeFileSync(path.join(dir, "vendor.pcm"), Buffer.concat(wire.audio.map((frame) => frame.pcm)));
+  writeFileSync(path.join(dir, "vendor.jsonl"), `${vendorIndex.join("\n")}\n`);
+  offset = 0;
+  const chunkIndex = observed.audio.map((chunk) => {
+    const entry = {
+      t: chunk.t,
+      offset,
+      bytes: chunk.pcm.length,
+      groupId: chunk.groupId,
+      chunkIndex: chunk.chunkIndex,
+      isLast: chunk.isLast,
+    };
+    offset += chunk.pcm.length;
+    return JSON.stringify(entry);
+  });
+  writeFileSync(
+    path.join(dir, "forwarded.pcm"),
+    Buffer.concat(observed.audio.map((chunk) => chunk.pcm)),
+  );
+  writeFileSync(path.join(dir, "chunks.jsonl"), `${chunkIndex.join("\n")}\n`);
+  emit("recorded", { dir, vendorFrames: wire.audio.length, chunks: observed.audio.length });
+}
 
 // --- Main ------------------------------------------------------------------------------------------
 
@@ -810,7 +873,15 @@ async function main(): Promise<void> {
         return;
       case "audio_output": {
         const pcm = Buffer.from(message.payload.audio, "base64");
-        observed.audio.push({ t: now(), ms: pcm.length / PCM24_BYTES_PER_MS, rms: rmsOf(pcm) });
+        observed.audio.push({
+          t: now(),
+          ms: pcm.length / PCM24_BYTES_PER_MS,
+          rms: rmsOf(pcm),
+          pcm,
+          groupId: message.payload.groupId ?? message.payload.id,
+          chunkIndex: message.payload.chunkIndex ?? 0,
+          isLast: message.payload.isLastChunk ?? true,
+        });
         void client.audioPlayed(message.payload.id).catch(() => undefined);
         return;
       }
@@ -901,6 +972,7 @@ async function main(): Promise<void> {
     const liveUsd = usageSeconds * LIVE_USD_PER_SECOND;
     const ttsUsd = (ttsChars * TTS_USD_PER_MILLION_CHARS) / 1_000_000;
     emit("wire_events", { events: wire.events });
+    writeRecording(parseOption("--record", ""), wire, observed);
     emit("summary", {
       failures,
       upgradeAuthorized: wire.upgradeAuthorized,
