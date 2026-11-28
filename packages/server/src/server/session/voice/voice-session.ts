@@ -21,6 +21,9 @@ import type { AgentSessionConfig } from "../../agent/agent-sdk-types.js";
 import type { LocalSpeechModelId } from "../../speech/providers/local/models.js";
 import { toResolver, type Resolvable } from "../../speech/provider-resolver.js";
 import type { SpeechReadinessSnapshot, SpeechReadinessState } from "../../speech/speech-runtime.js";
+import type { ResolvedRealtimeVoiceConfig } from "./realtime/realtime-config.js";
+import type { CreateRealtimeEngineParams } from "./realtime/realtime-engine-factory.js";
+import { isRealtimeVendorError } from "./realtime/vendor/realtime-vendor.js";
 
 const PCM_SAMPLE_RATE = 16000;
 const PCM_CHANNELS = 1;
@@ -65,7 +68,7 @@ interface VoiceFeatureUnavailableContext {
 }
 
 interface VoiceFeatureUnavailableResponseMetadata {
-  reasonCode?: SpeechReadinessSnapshot["voiceFeature"]["reasonCode"];
+  reasonCode?: string;
   retryable?: boolean;
   missingModelIds?: LocalSpeechModelId[];
 }
@@ -81,6 +84,20 @@ class VoiceFeatureUnavailableError extends Error {
     this.reasonCode = context.reasonCode;
     this.retryable = context.retryable;
     this.missingModelIds = [...context.missingModelIds];
+  }
+}
+
+/** The realtime vendor refused the first connection. The message is the vendor's, safe to show. */
+class RealtimeVoiceStartError extends Error {
+  readonly reasonCode: string;
+  readonly retryable: boolean;
+
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : "Failed to start realtime voice", { cause });
+    this.name = "RealtimeVoiceStartError";
+    const code = isRealtimeVendorError(cause) ? cause.code : "connect_failed";
+    this.reasonCode = `realtime_${code}`;
+    this.retryable = !["auth_failed", "quota_exhausted", "session_config_rejected"].includes(code);
   }
 }
 
@@ -131,6 +148,22 @@ export interface VoiceSessionHost {
   hasActiveAgentRun(agentId: string | null): boolean;
 }
 
+/** What VoiceSession drives while the realtime engine owns a voice conversation. */
+export interface RealtimeVoiceEngine {
+  start(): Promise<void>;
+  handleAudioChunk(audioBase64: string, format: string): void;
+  handleAbort(): void;
+  handleAudioPlayed(id: string): void;
+  stop(reason: string): void;
+  cleanup(): void;
+}
+
+export interface VoiceSessionRealtimeOptions {
+  /** The engine is chosen from this on each activation; null keeps the cascaded engine. */
+  getConfig(): ResolvedRealtimeVoiceConfig | null;
+  createEngine(params: CreateRealtimeEngineParams): RealtimeVoiceEngine;
+}
+
 export interface VoiceSessionOptions {
   host: VoiceSessionHost;
   logger: pino.Logger;
@@ -148,6 +181,7 @@ export interface VoiceSessionOptions {
     registerVoiceCallerContext?: (agentId: string, context: VoiceCallerContext) => void;
     unregisterVoiceCallerContext?: (agentId: string) => void;
   };
+  realtime?: VoiceSessionRealtimeOptions;
   dictation?: {
     finalTimeoutMs?: number;
     stt?: Resolvable<SpeechToTextProvider | null>;
@@ -210,6 +244,12 @@ export class VoiceSession {
   private voiceModeAgentId: string | null = null;
   private voiceModeBaseConfig: VoiceModeBaseConfig | null = null;
 
+  private readonly realtime: VoiceSessionRealtimeOptions | undefined;
+  private realtimeEngine: RealtimeVoiceEngine | null = null;
+  // The engine ended itself while the client still believes voice is on. Stray mic chunks are
+  // dropped until the client sends set_voice_mode, instead of falling into the buffered STT path.
+  private realtimeEnded = false;
+
   constructor(options: VoiceSessionOptions) {
     const { host, logger, sessionId, sttLanguage, tts, stt, voice, voiceBridge, dictation } =
       options;
@@ -226,6 +266,7 @@ export class VoiceSession {
     this.registerVoiceCallerContext = voiceBridge?.registerVoiceCallerContext;
     this.unregisterVoiceCallerContext = voiceBridge?.unregisterVoiceCallerContext;
     this.getSpeechReadiness = dictation?.getSpeechReadiness;
+    this.realtime = options.realtime;
 
     this.ttsManager = new TTSManager(this.sessionId, this.sessionLogger, tts);
     this.sttManager = new STTManager(this.sessionId, this.sessionLogger, stt, {
@@ -245,6 +286,7 @@ export class VoiceSession {
   get hasDemand(): boolean {
     return (
       this.isVoiceMode ||
+      this.realtimeEnded ||
       this.dictationStreamManager.hasDemand ||
       this.processingPhase !== "idle" ||
       this.audioBuffer !== null ||
@@ -317,6 +359,9 @@ export class VoiceSession {
   private getVoiceFeatureUnavailableResponseMetadata(
     error: unknown,
   ): VoiceFeatureUnavailableResponseMetadata {
+    if (error instanceof RealtimeVoiceStartError) {
+      return { reasonCode: error.reasonCode, retryable: error.retryable };
+    }
     if (!(error instanceof VoiceFeatureUnavailableError)) {
       return {};
     }
@@ -359,12 +404,22 @@ export class VoiceSession {
         "set_voice_mode started",
       );
       if (enabled) {
+        const realtimeConfig = this.resolveRealtimeConfig();
+        if (realtimeConfig) {
+          await this.enableRealtimeVoiceMode(realtimeConfig, agentId, requestId, startedAt);
+          return;
+        }
         const unavailable = this.resolveVoiceFeatureUnavailableContext("voice_mode");
         if (unavailable) {
           throw new VoiceFeatureUnavailableError(unavailable);
         }
 
         const normalizedAgentId = this.parseVoiceTargetAgentId(agentId ?? "", "set_voice_mode");
+
+        if (this.realtimeEngine) {
+          await this.disableVoiceModeForActiveAgent(true);
+          this.isVoiceMode = false;
+        }
 
         if (
           this.isVoiceMode &&
@@ -437,6 +492,7 @@ export class VoiceSession {
       );
       await this.disableVoiceModeForActiveAgent(true);
       this.isVoiceMode = false;
+      this.realtimeEnded = false;
       this.sessionLogger.info({ elapsedMs: Date.now() - startedAt }, "Voice mode disabled");
       if (requestId) {
         this.emit({
@@ -478,6 +534,105 @@ export class VoiceSession {
       }
       throw error;
     }
+  }
+
+  private resolveRealtimeConfig(): ResolvedRealtimeVoiceConfig | null {
+    const config = this.realtime?.getConfig();
+    return config?.engine === "realtime" ? config : null;
+  }
+
+  /**
+   * The realtime engine runs beside the agent: no system-prompt block, no `speak` bridge, so the
+   * agent is loaded but never reloaded. Readiness is the engine's own; `voiceFeature` also waits
+   * on the local models that only the cascaded engine and dictation use.
+   */
+  private async enableRealtimeVoiceMode(
+    config: ResolvedRealtimeVoiceConfig,
+    rawAgentId: string | undefined,
+    requestId: string | undefined,
+    startedAt: number,
+  ): Promise<void> {
+    const readiness = this.getSpeechReadiness?.().realtimeVoice;
+    if (readiness && (!readiness.enabled || !readiness.available)) {
+      throw new VoiceFeatureUnavailableError(this.toVoiceFeatureUnavailableContext(readiness));
+    }
+    const agentId = this.parseVoiceTargetAgentId(rawAgentId ?? "", "set_voice_mode");
+
+    if (!(this.isVoiceMode && this.realtimeEngine && this.voiceModeAgentId === agentId)) {
+      if (this.isVoiceMode || this.voiceModeAgentId) {
+        await this.disableVoiceModeForActiveAgent(true);
+        this.isVoiceMode = false;
+      }
+      this.realtimeEnded = false;
+      await this.host.loadAgent(agentId);
+      if (this.closed) throw new Error("Voice source is closed");
+      await this.startRealtimeEngine(config, agentId);
+      if (this.closed) {
+        await this.disableVoiceModeForActiveAgent(true);
+        return;
+      }
+      this.isVoiceMode = true;
+    }
+
+    this.sessionLogger.info(
+      { agentId, elapsedMs: Date.now() - startedAt },
+      "Realtime voice mode enabled for existing agent",
+    );
+    if (requestId) {
+      this.emit({
+        type: "set_voice_mode_response",
+        payload: { requestId, enabled: true, agentId, accepted: true, error: null },
+      });
+    }
+  }
+
+  private async startRealtimeEngine(
+    config: ResolvedRealtimeVoiceConfig,
+    agentId: string,
+  ): Promise<void> {
+    if (!this.realtime) throw new Error("Realtime voice is not available on this daemon");
+    const engine: RealtimeVoiceEngine = this.realtime.createEngine({
+      agentId,
+      config,
+      emit: (message) => this.emit(message),
+      onEnded: (reason) => this.handleRealtimeEnded(engine, reason),
+      logger: this.sessionLogger.child({ component: "realtime-voice" }),
+    });
+    this.realtimeEngine = engine;
+    this.voiceModeAgentId = agentId;
+    try {
+      await engine.start();
+    } catch (error) {
+      engine.cleanup();
+      this.realtimeEngine = null;
+      this.voiceModeAgentId = null;
+      throw new RealtimeVoiceStartError(error);
+    }
+  }
+
+  private handleRealtimeEnded(
+    engine: RealtimeVoiceEngine,
+    reason: { code: string; message: string },
+  ): void {
+    if (this.realtimeEngine !== engine) return;
+    this.sessionLogger.info(
+      { agentId: this.voiceModeAgentId, code: reason.code },
+      "Realtime voice ended by the engine",
+    );
+    this.realtimeEngine = null;
+    this.voiceModeAgentId = null;
+    this.isVoiceMode = false;
+    this.realtimeEnded = true;
+    this.emit({
+      type: "activity_log",
+      payload: {
+        id: uuidv4(),
+        timestamp: new Date(),
+        type: "error",
+        content: reason.message,
+        metadata: { voiceEnded: true, reasonCode: reason.code },
+      },
+    });
   }
 
   private parseVoiceTargetAgentId(rawId: string, source: string): string {
@@ -528,6 +683,14 @@ export class VoiceSession {
   }
 
   private async disableVoiceModeForActiveAgent(restoreAgentConfig: boolean): Promise<void> {
+    const engine = this.realtimeEngine;
+    if (engine) {
+      // Nothing was registered or reloaded for this engine, so there is nothing to restore.
+      this.realtimeEngine = null;
+      this.voiceModeAgentId = null;
+      engine.stop("disabled");
+      return;
+    }
     await this.stopVoiceTurnController();
 
     const agentId = this.voiceModeAgentId;
@@ -754,6 +917,19 @@ export class VoiceSession {
   }
 
   async handleAudioChunk(
+    msg: Extract<SessionInboundMessage, { type: "voice_audio_chunk" }>,
+  ): Promise<void> {
+    if (this.realtimeEngine) {
+      this.realtimeEngine.handleAudioChunk(msg.audio, msg.format);
+      return;
+    }
+    if (this.realtimeEnded) {
+      return;
+    }
+    await this.handleCascadedAudioChunk(msg);
+  }
+
+  private async handleCascadedAudioChunk(
     msg: Extract<SessionInboundMessage, { type: "voice_audio_chunk" }>,
   ): Promise<void> {
     if (!this.isVoiceMode) {
@@ -1095,6 +1271,11 @@ export class VoiceSession {
    * Handle abort request from client
    */
   async handleAbort(): Promise<void> {
+    if (this.realtimeEngine) {
+      // Stop talking, not stop working: the agent's run is left alone.
+      this.realtimeEngine.handleAbort();
+      return;
+    }
     this.sessionLogger.info(
       { phase: this.processingPhase },
       `Abort request, phase: ${this.processingPhase}`,
@@ -1140,6 +1321,10 @@ export class VoiceSession {
    * Handle audio playback confirmation from client
    */
   handleAudioPlayed(id: string): void {
+    if (this.realtimeEngine) {
+      this.realtimeEngine.handleAudioPlayed(id);
+      return;
+    }
     this.ttsManager.confirmAudioPlayed(id);
   }
 
@@ -1325,6 +1510,7 @@ export class VoiceSession {
     this.audioBuffer = null;
     const failures: unknown[] = [];
     for (const cleanup of [
+      () => this.realtimeEngine?.cleanup(),
       () => this.ttsManager.cleanup(),
       () => this.sttManager.cleanup(),
       () => this.dictationStreamManager.cleanupAll(),
@@ -1348,6 +1534,7 @@ export class VoiceSession {
       } finally {
         await this.disableVoiceModeForActiveAgent(true);
         this.isVoiceMode = false;
+        this.realtimeEnded = false;
       }
     }
   }

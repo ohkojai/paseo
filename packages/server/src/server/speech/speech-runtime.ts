@@ -331,6 +331,8 @@ export interface SpeechService {
   resolveDictationStt: () => SpeechToTextProvider | null;
   resolveDictationSttLanguage: () => string;
   getReadiness: () => SpeechReadinessSnapshot;
+  // Holds the API key; callers must not log it.
+  getRealtimeConfig: () => ResolvedRealtimeVoiceConfig | null;
   onReadinessChange: (listener: (snapshot: SpeechReadinessSnapshot) => void) => () => void;
   // Applies new provider/model settings without restarting the daemon.
   reconfigure: (config: SpeechServiceConfig) => void;
@@ -760,6 +762,7 @@ export function createSpeechService(
     resolveDictationStt: () => dictationSttService,
     resolveDictationSttLanguage: () => speechConfig?.sttLanguages?.dictation ?? "en",
     getReadiness: () => lastPublishedReadinessSnapshot ?? computeReadinessSnapshot(),
+    getRealtimeConfig: () => speechConfig?.realtime ?? null,
     onReadinessChange: subscribeSpeechReadiness,
     reconfigure,
     listLocalModels,

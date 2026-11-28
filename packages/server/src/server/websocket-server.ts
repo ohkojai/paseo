@@ -1810,6 +1810,7 @@ export class VoiceAssistantWebSocketServer {
       resolveScriptHealth: this.resolveScriptHealth ?? undefined,
       voice: {
         turnDetection: () => this.speech?.resolveTurnDetection() ?? null,
+        getRealtimeConfig: () => this.speech?.getRealtimeConfig() ?? null,
       },
       voiceBridge: {
         registerVoiceSpeakHandler: (agentId, handler) => {

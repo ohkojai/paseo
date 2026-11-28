@@ -202,6 +202,10 @@ import {
   setProjectCustomIcon,
 } from "../utils/project-custom-icon.js";
 import { VoiceSessions } from "./session/voice/index.js";
+import type { VoiceSessionRealtimeOptions } from "./session/voice/voice-session.js";
+import { createRealtimeAgentHost } from "./session/voice/realtime/realtime-agent-host.js";
+import type { ResolvedRealtimeVoiceConfig } from "./session/voice/realtime/realtime-config.js";
+import { createRealtimeEngineFactory } from "./session/voice/realtime/realtime-engine-factory.js";
 import { CheckoutSession } from "./session/checkout/checkout-session.js";
 import {
   createWorkspaceGitObserverService,
@@ -628,6 +632,7 @@ export interface SessionOptions {
   resolveScriptHealth?: (hostname: string) => ScriptHealthState | null;
   voice?: {
     turnDetection?: Resolvable<TurnDetectionProvider | null>;
+    getRealtimeConfig?: () => ResolvedRealtimeVoiceConfig | null;
   };
   voiceBridge?: {
     registerVoiceSpeakHandler?: (agentId: string, handler: VoiceSpeakHandler) => void;
@@ -1447,6 +1452,7 @@ export class Session {
         stt,
         voice,
         voiceBridge,
+        realtime: this.createRealtimeVoiceOptions(voice),
         dictation,
       },
       this.delivery,
@@ -1454,6 +1460,26 @@ export class Session {
     );
 
     this.sessionLogger.trace({}, "agent.session.lifecycle.created");
+  }
+
+  private createRealtimeVoiceOptions(
+    voice: SessionOptions["voice"],
+  ): VoiceSessionRealtimeOptions | undefined {
+    const getConfig = voice?.getRealtimeConfig;
+    if (!getConfig) return undefined;
+    return {
+      getConfig,
+      createEngine: createRealtimeEngineFactory({
+        agentManager: this.agentManager,
+        host: createRealtimeAgentHost({
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          agentMessages: this.agentMessages,
+          interruptAgentIfRunning: (agentId) => this.interruptAgentIfRunning(agentId),
+          logger: this.sessionLogger,
+        }),
+      }),
+    };
   }
 
   updateAppVersion(appVersion: string | null): void {
