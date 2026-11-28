@@ -28,11 +28,13 @@ const DEFAULT_INPUT_TRANSCRIPTION_MODEL = "gpt-4o-transcribe";
 const MAX_TRACKED_CLIENT_EVENTS = 2048;
 const NORMAL_CLOSURE_CODE = 1000;
 
+// response.cancel is UNVERIFIED on the wire (documented client event, not in the smoke test).
 const CLIENT_EVENT = {
   sessionUpdate: "session.update",
   inputAudioAppend: "input_audio_buffer.append",
   itemCreate: "conversation.item.create",
   responseCreate: "response.create",
+  responseCancel: "response.cancel",
   itemTruncate: "conversation.item.truncate",
 } as const;
 
@@ -389,6 +391,11 @@ export class OpenAIRealtimeSession implements RealtimeVendorSession {
         ? {}
         : { response: { instructions: options.instructions } },
     );
+  }
+
+  cancelResponse(): void {
+    this.requireReady();
+    this.send(CLIENT_EVENT.responseCancel, {});
   }
 
   truncate(itemId: string, audioEndMs: number): void {

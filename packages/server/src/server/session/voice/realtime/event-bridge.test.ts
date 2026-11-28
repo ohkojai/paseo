@@ -502,6 +502,41 @@ describe("RealtimeEventBridge barge-in", () => {
   });
 });
 
+describe("RealtimeEventBridge dropPendingSpeech", () => {
+  it("keeps queued items silent-delivered but never speaks them or re-announces a permission", () => {
+    const h = createHarness();
+    h.gate.responseActive = true;
+
+    h.bridge.push(finished("f1"));
+    h.bridge.push(permission("p1"));
+    h.bridge.dropPendingSpeech();
+    h.gate.responseActive = false;
+    h.bridge.flush();
+    h.clock.advance(5 * 60 * SECOND);
+
+    expect(h.items).toHaveLength(2);
+    expect(h.responses).toHaveLength(0);
+    expect(h.bridge.pendingCount).toBe(0);
+    expect(h.bridge.delivered).toEqual(["f1", "p1"]);
+    expect(h.clock.pendingTimerCount).toBe(0);
+  });
+
+  it("cancels the pending re-announcement of an already announced permission", () => {
+    const h = createHarness();
+
+    h.bridge.push(permission("p1"));
+    expect(h.responses).toHaveLength(1);
+    expect(h.clock.pendingTimerCount).toBe(1);
+
+    h.bridge.dropPendingSpeech();
+    h.gate.responseActive = false;
+    h.clock.advance(5 * 60 * SECOND);
+
+    expect(h.responses).toHaveLength(1);
+    expect(h.clock.pendingTimerCount).toBe(0);
+  });
+});
+
 describe("RealtimeEventBridge permission re-announcement", () => {
   function advanceIdle(h: Harness, ms: number): void {
     h.gate.responseActive = false;

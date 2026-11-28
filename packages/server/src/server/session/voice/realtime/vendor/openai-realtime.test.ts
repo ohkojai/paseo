@@ -369,6 +369,15 @@ describe("OpenAIRealtimeSession client events", () => {
     expect(withInstructions.response).toEqual({ instructions: "Announce the permission request." });
   });
 
+  it("cancels the active response", async () => {
+    const { server, session } = await connectedHarness();
+
+    session.cancelResponse();
+
+    const cancel = await server.nextClientEvent("response.cancel");
+    expect(cancel.event_id).toMatch(/^evt_\d+$/);
+  });
+
   it("truncates an item at the acked audio position", async () => {
     const { server, session } = await connectedHarness();
 
@@ -409,6 +418,9 @@ describe("OpenAIRealtimeSession client events", () => {
     await closed;
 
     expect(() => connected.session.truncate("item_1", 10)).toThrowError(
+      expect.objectContaining({ code: "not_connected" }),
+    );
+    expect(() => connected.session.cancelResponse()).toThrowError(
       expect.objectContaining({ code: "not_connected" }),
     );
     expect(() => connected.session.sendAudio(Buffer.alloc(2))).not.toThrow();

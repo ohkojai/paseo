@@ -323,6 +323,21 @@ export class RealtimeEventBridge {
     this.clearReannounce(entry);
   }
 
+  /**
+   * The user stopped the assistant. Nothing queued is spoken any more; the items stay in context
+   * (or are still sent silently) so the model can answer if asked.
+   */
+  dropPendingSpeech(): void {
+    if (this.disposed) {
+      return;
+    }
+    for (const entry of this.entries.values()) {
+      entry.spokenPending = false;
+      this.clearReannounce(entry);
+      this.markDeliveredIfSettled(entry);
+    }
+  }
+
   /** Entries a new vendor session still owes the model, highest priority first. */
   replayUndelivered(): RealtimeBridgeEvent[] {
     const now = this.clock.now();

@@ -147,6 +147,8 @@ export interface RealtimeVendorSession {
   /** Throws `RealtimeVendorError("not_connected")` when the session is not open. */
   createItem(item: RealtimeConversationItem): void;
   createResponse(options?: RealtimeResponseOptions): void;
+  /** Cancels the active response. Call only while a response is active; the vendor reports a recoverable error otherwise. */
+  cancelResponse(): void;
   /** Tells the vendor how much of an assistant audio item the user actually heard. */
   truncate(itemId: string, audioEndMs: number): void;
   /** Idempotent. Emits `closed` once. */
