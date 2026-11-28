@@ -212,6 +212,31 @@ describe("server config", () => {
     expect(config.configReload?.overrideControlledPaths).toEqual(expected);
   });
 
+  test("classifies realtime voice env overrides as controlled paths", () => {
+    const config = resolveConfigFromPersisted(
+      "/tmp/paseo-realtime-override-classification",
+      { version: 1 },
+      {
+        env: {
+          PASEO_VOICE_ENGINE: "realtime",
+          PASEO_REALTIME_MODEL: "gpt-realtime-2.1",
+          PASEO_REALTIME_VOICE: "cedar",
+        },
+      },
+    );
+
+    expect(config.configReload?.overrideControlledPaths).toEqual([
+      "features.voiceMode.engine",
+      "features.voiceMode.realtime.model",
+      "features.voiceMode.realtime.voice",
+    ]);
+    expect(config.speech?.realtime).toMatchObject({
+      engine: "realtime",
+      model: "gpt-realtime-2.1",
+      voice: "cedar",
+    });
+  });
+
   test("resolves bundled web UI path from source-tree modules", () => {
     const root = path.parse(process.cwd()).root;
     expect(

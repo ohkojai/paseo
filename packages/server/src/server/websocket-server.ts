@@ -413,7 +413,10 @@ function resolveCapabilityReason(params: {
     return "";
   }
 
-  if (readiness.voiceFeature.reasonCode === "model_download_in_progress") {
+  const realtimeReason =
+    state.reasonCode === "realtime_vendor_unsupported" ||
+    state.reasonCode === "realtime_api_key_missing";
+  if (!realtimeReason && readiness.voiceFeature.reasonCode === "model_download_in_progress") {
     const baseMessage = readiness.voiceFeature.message.trim();
     if (baseMessage.includes("Try again in a few minutes")) {
       return baseMessage;
@@ -2185,6 +2188,8 @@ export class VoiceAssistantWebSocketServer {
           : {}),
         // COMPAT(speechSettings): added in v0.12.0, remove gate after 2027-04-18.
         speechSettings: true,
+        // COMPAT(realtimeVoice): added in v0.19.0, remove gate after 2027-06-01.
+        realtimeVoice: true,
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         ...(this.advertiseRelayConfig ? { relayConfig: true } : {}),
         // COMPAT(pushTokenRevocation): added in v0.3.2, remove gate after 2027-02-10.

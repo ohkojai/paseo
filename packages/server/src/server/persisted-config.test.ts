@@ -651,6 +651,44 @@ describe("PersistedConfigSchema logging config", () => {
 });
 
 describe("PersistedConfigSchema voice mode config", () => {
+  test("leaves the engine absent for configs that predate it", () => {
+    const parsed = PersistedConfigSchema.parse({ features: { voiceMode: { enabled: true } } });
+
+    expect(parsed.features?.voiceMode).toEqual({ enabled: true });
+  });
+
+  test("round trips the realtime engine config", () => {
+    const voiceMode = {
+      enabled: true,
+      engine: "realtime",
+      realtime: {
+        enabled: true,
+        vendor: "openai",
+        model: "gpt-realtime-2.1-mini",
+        voice: "marin",
+        apiKey: "sk-test",
+        baseUrl: "https://api.example.test/v1",
+        turnDetection: { threshold: 0.6, prefixPaddingMs: 300, silenceDurationMs: 700 },
+        idleTimeoutMs: 300000,
+        maxSessionMs: 10800000,
+      },
+    };
+
+    const parsed = PersistedConfigSchema.parse({ features: { voiceMode } });
+
+    expect(parsed.features?.voiceMode).toEqual(voiceMode);
+  });
+
+  test.each([
+    { name: "an unknown engine", voiceMode: { engine: "walkie-talkie" } },
+    { name: "an unknown vendor", voiceMode: { realtime: { vendor: "acme" } } },
+    { name: "an unknown realtime key", voiceMode: { realtime: { temperature: 1 } } },
+    { name: "an unknown VAD key", voiceMode: { realtime: { turnDetection: { mode: "x" } } } },
+    { name: "a non-positive idle timeout", voiceMode: { realtime: { idleTimeoutMs: 0 } } },
+  ])("rejects $name", ({ voiceMode }) => {
+    expect(() => PersistedConfigSchema.parse({ features: { voiceMode } })).toThrow();
+  });
+
   test("accepts a dedicated turn detection provider", () => {
     const parsed = PersistedConfigSchema.parse({
       features: {

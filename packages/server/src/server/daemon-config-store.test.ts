@@ -1940,6 +1940,86 @@ describe("DaemonConfigStore speech settings", () => {
     expect(applied).toEqual([]);
   });
 
+  test("round trips the voice engine and realtime settings without exposing the key", async () => {
+    const { paseoHome, store, applied } = createSpeechStore();
+
+    const result = await store.patch({
+      features: {
+        voiceMode: {
+          engine: "realtime",
+          realtime: {
+            model: "gpt-realtime-2.1",
+            voice: "cedar",
+            apiKey: " sk-realtime ",
+            turnDetection: { silenceDurationMs: 800 },
+          },
+        },
+      },
+    });
+
+    expect(result.features?.voiceMode.engine).toBe("realtime");
+    expect(result.features?.voiceMode.realtime).toEqual({
+      model: "gpt-realtime-2.1",
+      voice: "cedar",
+      hasApiKey: true,
+      turnDetection: { silenceDurationMs: 800 },
+    });
+    expect(JSON.stringify(result)).not.toContain("sk-realtime");
+    expect(loadPersistedConfig(paseoHome).features?.voiceMode).toEqual({
+      engine: "realtime",
+      realtime: {
+        model: "gpt-realtime-2.1",
+        voice: "cedar",
+        apiKey: "sk-realtime",
+        turnDetection: { silenceDurationMs: 800 },
+      },
+    });
+    expect(applied).toHaveLength(1);
+
+    await store.patch({
+      features: {
+        voiceMode: {
+          realtime: { voice: null, apiKey: null, turnDetection: { silenceDurationMs: null } },
+        },
+      },
+    });
+    expect(loadPersistedConfig(paseoHome).features?.voiceMode?.realtime).toEqual({
+      model: "gpt-realtime-2.1",
+      turnDetection: {},
+    });
+
+    await store.patch({ features: { voiceMode: { engine: null } } });
+    expect(store.get().features?.voiceMode.engine).toBe("cascaded");
+    expect(loadPersistedConfig(paseoHome).features?.voiceMode?.engine).toBeUndefined();
+  });
+
+  test("rejects an unknown engine without persisting it", async () => {
+    const { paseoHome, store } = createSpeechStore();
+
+    await expect(
+      store.patch({ features: { voiceMode: { engine: "walkie-talkie" } } }),
+    ).rejects.toThrow();
+    expect(loadPersistedConfig(paseoHome).features?.voiceMode).toBeUndefined();
+  });
+
+  test("reports realtime env overrides", () => {
+    const { store } = createSpeechStore(
+      {},
+      {
+        PASEO_VOICE_ENGINE: "realtime",
+        PASEO_REALTIME_MODEL: "gpt-realtime-2.1",
+        PASEO_REALTIME_VOICE: "cedar",
+      },
+    );
+
+    expect(store.get().envOverrides).toMatchObject({
+      "features.voiceMode.engine": "PASEO_VOICE_ENGINE",
+      "features.voiceMode.realtime.model": "PASEO_REALTIME_MODEL",
+      "features.voiceMode.realtime.voice": "PASEO_REALTIME_VOICE",
+    });
+    expect(store.get().features?.voiceMode.engine).toBe("realtime");
+  });
+
   test("reload applies hand-edited speech settings without a restart", async () => {
     const { paseoHome, store, applied, persisted } = createSpeechStore();
     writeFileSync(

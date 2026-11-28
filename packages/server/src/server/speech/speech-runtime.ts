@@ -12,6 +12,10 @@ import {
   initializeOpenAiSpeechServices,
   validateOpenAiCredentialRequirements,
 } from "./providers/openai/runtime.js";
+import {
+  evaluateRealtimeVoiceReadiness,
+  type ResolvedRealtimeVoiceConfig,
+} from "../session/voice/realtime/realtime-config.js";
 import type { SpeechToTextProvider, TextToSpeechProvider } from "./speech-provider.js";
 import type { RequestedSpeechProviders } from "./speech-types.js";
 import type { TurnDetectionProvider } from "./turn-detection-provider.js";
@@ -26,7 +30,9 @@ export type SpeechReadinessReasonCode =
   | "model_download_failed"
   | "turn_detection_unavailable"
   | "stt_unavailable"
-  | "tts_unavailable";
+  | "tts_unavailable"
+  | "realtime_vendor_unsupported"
+  | "realtime_api_key_missing";
 
 export interface SpeechReadinessState {
   enabled: boolean;
@@ -138,6 +144,11 @@ function buildRealtimeVoiceReadiness(params: {
     retryable: false,
     missingModelIds: [],
   };
+}
+
+function buildRealtimeEngineReadiness(config: ResolvedRealtimeVoiceConfig): SpeechReadinessState {
+  const { enabled, available, reasonCode, message } = evaluateRealtimeVoiceReadiness(config);
+  return { enabled, available, reasonCode, message, retryable: false, missingModelIds: [] };
 }
 
 function buildDictationReadiness(params: {
@@ -396,12 +407,16 @@ export function createSpeechService(
   });
 
   const computeReadinessSnapshot = (): SpeechReadinessSnapshot => {
-    const realtimeVoice = buildRealtimeVoiceReadiness({
-      providers,
-      turnDetectionService,
-      sttService,
-      ttsService,
-    });
+    const realtimeEngine = speechConfig?.realtime;
+    const realtimeVoice =
+      realtimeEngine?.engine === "realtime"
+        ? buildRealtimeEngineReadiness(realtimeEngine)
+        : buildRealtimeVoiceReadiness({
+            providers,
+            turnDetectionService,
+            sttService,
+            ttsService,
+          });
     const dictation = buildDictationReadiness({
       providers,
       dictationSttService,

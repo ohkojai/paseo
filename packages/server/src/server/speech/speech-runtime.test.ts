@@ -7,6 +7,8 @@ import type { InitializedLocalSpeech } from "./providers/local/runtime.js";
 import type { SpeechToTextProvider, TextToSpeechProvider } from "./speech-provider.js";
 import type { TurnDetectionProvider } from "./turn-detection-provider.js";
 import { createSpeechService, LocalSpeechModelInUseError } from "./speech-runtime.js";
+import { PersistedConfigSchema } from "../persisted-config.js";
+import { resolveSpeechConfig } from "./speech-config-resolver.js";
 
 const { ensureSherpaOnnxModelMock, initializeLocalSpeechServicesMock } = vi.hoisted(() => ({
   ensureSherpaOnnxModelMock: vi.fn(async (_options: { signal?: AbortSignal }) => ""),
@@ -168,6 +170,90 @@ describe("createSpeechService readiness", () => {
     expect(readiness.voiceFeature.reasonCode).toBe("ready");
 
     await runtime.stop();
+  });
+
+  describe("with the realtime engine", () => {
+    async function readinessFor(voiceMode: Record<string, unknown>, env: NodeJS.ProcessEnv = {}) {
+      initializeLocalSpeechServicesMock.mockResolvedValue({
+        turnDetectionService: null,
+        sttService: null,
+        ttsService: null,
+        dictationSttService: createStubStt("dictation-local"),
+        localVoiceTtsProvider: null,
+        localModelConfig: null,
+        availability: { configured: false, modelsDir: null },
+        cleanup: () => {},
+      });
+      const { speech } = resolveSpeechConfig({
+        paseoHome: "/tmp/paseo-home",
+        env,
+        persisted: PersistedConfigSchema.parse({
+          features: { voiceMode: { engine: "realtime", ...voiceMode } },
+        }),
+      });
+      const runtime = createSpeechService({
+        logger: pino({ level: "silent" }),
+        speechConfig: speech,
+      });
+      runtime.start();
+      await runtime.ready;
+      const readiness = runtime.getReadiness();
+      await runtime.stop();
+      return readiness;
+    }
+
+    it("is ready with a key and does not wait for the local voice models", async () => {
+      const readiness = await readinessFor({
+        enabled: true,
+        realtime: { apiKey: "sk-secret-value" },
+      });
+
+      expect(readiness.realtimeVoice).toMatchObject({
+        enabled: true,
+        available: true,
+        reasonCode: "ready",
+      });
+      expect(readiness.voiceFeature.available).toBe(true);
+      expect(JSON.stringify(readiness)).not.toContain("sk-secret-value");
+    });
+
+    it("reports a missing key", async () => {
+      const readiness = await readinessFor({ enabled: true });
+
+      expect(readiness.realtimeVoice).toMatchObject({
+        enabled: true,
+        available: false,
+        reasonCode: "realtime_api_key_missing",
+      });
+    });
+
+    it("reports an unsupported vendor", async () => {
+      const readiness = await readinessFor({
+        enabled: true,
+        realtime: { vendor: "gemini", apiKey: "k" },
+      });
+
+      expect(readiness.realtimeVoice.reasonCode).toBe("realtime_vendor_unsupported");
+    });
+
+    it("reports the engine disabled", async () => {
+      const readiness = await readinessFor({
+        enabled: true,
+        realtime: { enabled: false, apiKey: "k" },
+      });
+
+      expect(readiness.realtimeVoice).toMatchObject({
+        enabled: false,
+        available: false,
+        reasonCode: "disabled",
+      });
+    });
+
+    it("leaves cascaded readiness unchanged when the engine is cascaded", async () => {
+      const readiness = await readinessFor({ enabled: true, engine: "cascaded" });
+
+      expect(readiness.realtimeVoice.reasonCode).toBe("turn_detection_unavailable");
+    });
   });
 
   it("aborts and joins an in-flight model download when stopped", async () => {

@@ -141,9 +141,35 @@ const FeatureDictationSchema = z
   })
   .strict();
 
+export const VoiceEngineSchema = z.enum(["cascaded", "realtime"]);
+
+export const RealtimeVoiceVendorSchema = z.enum(["openai", "gemini"]);
+
+const FeatureRealtimeVoiceSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    vendor: RealtimeVoiceVendorSchema.optional(),
+    model: z.string().trim().min(1).optional(),
+    voice: z.string().trim().min(1).optional(),
+    ...OpenAiConnectionFields,
+    turnDetection: z
+      .object({
+        threshold: z.number().min(0).max(1).optional(),
+        prefixPaddingMs: z.number().int().nonnegative().optional(),
+        silenceDurationMs: z.number().int().positive().optional(),
+      })
+      .strict()
+      .optional(),
+    idleTimeoutMs: z.number().int().positive().optional(),
+    maxSessionMs: z.number().int().positive().optional(),
+  })
+  .strict();
+
 const FeatureVoiceModeSchema = z
   .object({
     enabled: z.boolean().optional(),
+    engine: VoiceEngineSchema.optional(),
+    realtime: FeatureRealtimeVoiceSchema.optional(),
     llm: z
       .object({
         provider: z.string().optional(),

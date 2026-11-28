@@ -248,7 +248,11 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
   plugins: Record<pluginId, { source: "directory", path: string, enabled?: boolean }>,
   features: {
     dictation: { enabled, stt: SpeechSttConfig },
-    voiceMode: { enabled, llm, stt: SpeechSttConfig, turnDetection, tts: SpeechTtsConfig }
+    voiceMode: {
+      enabled, llm, stt: SpeechSttConfig, turnDetection, tts: SpeechTtsConfig,
+      engine?: "cascaded" | "realtime",   // absent means cascaded
+      realtime?: { enabled, vendor, model, voice, apiKey, baseUrl, turnDetection, idleTimeoutMs, maxSessionMs }
+    }
   },
   log: {
     level, format,
@@ -371,6 +375,12 @@ Each use site owns its provider settings: `features.dictation.stt`,
 `local` or `openai` variant. Both STT variants carry `language`; normalization preserves
 it regardless of provider. `providers.local.modelsDir` remains shared storage.
 See [Voice configuration](../public-docs/voice.md) for fields, examples and env precedence.
+
+`features.voiceMode.engine` selects the voice engine; `realtime` configures the speech-to-speech
+engine (`PASEO_VOICE_ENGINE`, `PASEO_REALTIME_MODEL`, `PASEO_REALTIME_VOICE` override). Its API key
+resolves from `realtime.apiKey`, then the `voiceMode.stt` and `voiceMode.tts` OpenAI keys, then
+`OPENAI_API_KEY`. With the realtime engine the speech runtime does not require the local voice
+models; dictation keeps its own. `realtime-config.ts` owns resolution and readiness.
 
 On load, `persisted-config.ts` folds legacy `providers.openai` credentials and URLs
 into OpenAI sites that lack their own values, using endpoint settings before shared

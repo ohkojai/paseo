@@ -57,6 +57,35 @@ describe("resolveSpeechConfig", () => {
     });
   });
 
+  test("carries the cascaded engine by default and keeps voice models required", () => {
+    const result = resolveSpeechConfig({
+      paseoHome: "/tmp/paseo-home",
+      env: {} as NodeJS.ProcessEnv,
+      persisted: PersistedConfigSchema.parse({ features: { voiceMode: { enabled: true } } }),
+    });
+
+    expect(result.speech.realtime?.engine).toBe("cascaded");
+    expect(result.speech.providers.voiceStt.enabled).toBe(true);
+    expect(result.speech.providers.voiceTts.enabled).toBe(true);
+    expect(result.speech.providers.voiceTurnDetection.enabled).toBe(true);
+  });
+
+  test("the realtime engine requires no cascaded voice models but keeps dictation", () => {
+    const result = resolveSpeechConfig({
+      paseoHome: "/tmp/paseo-home",
+      env: {} as NodeJS.ProcessEnv,
+      persisted: PersistedConfigSchema.parse({
+        features: { voiceMode: { enabled: true, engine: "realtime" } },
+      }),
+    });
+
+    expect(result.speech.realtime).toMatchObject({ engine: "realtime", voiceModeEnabled: true });
+    expect(result.speech.providers.dictationStt.enabled).toBe(true);
+    expect(result.speech.providers.voiceStt.enabled).toBe(false);
+    expect(result.speech.providers.voiceTts.enabled).toBe(false);
+    expect(result.speech.providers.voiceTurnDetection.enabled).toBe(false);
+  });
+
   test("resolves feature-scoped local speech settings", () => {
     const persisted = PersistedConfigSchema.parse({
       features: {

@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { PersistedConfig } from "../persisted-config.js";
 import type { PaseoOpenAIConfig, PaseoSpeechConfig } from "../bootstrap.js";
+import { resolveRealtimeVoiceConfig } from "../session/voice/realtime/realtime-config.js";
 import { resolveLocalSpeechConfig } from "./providers/local/config.js";
 import { resolveOpenAiSpeechConfig } from "./providers/openai/config.js";
 import {
@@ -158,10 +159,22 @@ export function resolveSpeechConfig(params: {
   openai: PaseoOpenAIConfig | undefined;
   speech: PaseoSpeechConfig;
 } {
-  const providers = resolveRequestedSpeechProviders({
+  const requested = resolveRequestedSpeechProviders({
     env: params.env,
     persisted: params.persisted,
   });
+  const realtime = resolveRealtimeVoiceConfig({ env: params.env, persisted: params.persisted });
+  // The realtime engine needs none of the cascaded voice models, so they are neither
+  // required nor downloaded for it. Dictation keeps its own.
+  const providers: RequestedSpeechProviders =
+    realtime.engine === "realtime"
+      ? {
+          ...requested,
+          voiceTurnDetection: { ...requested.voiceTurnDetection, enabled: false },
+          voiceStt: { ...requested.voiceStt, enabled: false },
+          voiceTts: { ...requested.voiceTts, enabled: false },
+        }
+      : requested;
 
   const local = resolveLocalSpeechConfig({
     paseoHome: params.paseoHome,
@@ -183,6 +196,7 @@ export function resolveSpeechConfig(params: {
       localModelsDir: local.modelsDir,
       sttLanguages: local.sttLanguages,
       ...(local.local ? { local: local.local } : {}),
+      realtime,
     },
   };
 }

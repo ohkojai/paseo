@@ -8,7 +8,10 @@ import {
 } from "../persisted-config.js";
 import { resolveRequestedSpeechProviders, resolveSpeechConfig } from "./speech-config-resolver.js";
 import type { SpeechService } from "./speech-runtime.js";
+import { resolveRealtimeVoiceConfig } from "../session/voice/realtime/realtime-config.js";
 import { LocalSttModelIdSchema, LocalTtsModelIdSchema } from "./providers/local/models.js";
+
+type VoiceModeFeature = NonNullable<NonNullable<PersistedConfig["features"]>["voiceMode"]>;
 
 interface SpeechRead {
   features: SpeechSettings;
@@ -52,6 +55,9 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
   recordOverride("features.voiceMode.turnDetection.provider", [
     "PASEO_VOICE_TURN_DETECTION_PROVIDER",
   ]);
+  recordOverride("features.voiceMode.engine", ["PASEO_VOICE_ENGINE"]);
+  recordOverride("features.voiceMode.realtime.model", ["PASEO_REALTIME_MODEL"]);
+  recordOverride("features.voiceMode.realtime.voice", ["PASEO_REALTIME_VOICE"]);
 
   function readSite(
     site: Record<string, unknown> | undefined,
@@ -115,6 +121,8 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
       },
       voiceMode: {
         enabled: providers.voiceStt.enabled !== false,
+        engine: resolveRealtimeVoiceConfig({ persisted, env }).engine,
+        ...(voiceMode?.realtime ? { realtime: readRealtime(voiceMode.realtime) } : {}),
         ...(voiceMode?.llm ? { llm: voiceMode.llm } : {}),
         ...(voiceMode?.turnDetection
           ? {
@@ -144,6 +152,11 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
     },
     envOverrides,
   };
+}
+
+function readRealtime(realtime: NonNullable<VoiceModeFeature["realtime"]>) {
+  const { apiKey, ...fields } = realtime;
+  return { ...fields, hasApiKey: apiKey !== undefined };
 }
 
 function mergeFields(current: Record<string, unknown> | undefined, patch: Record<string, unknown>) {
@@ -189,11 +202,19 @@ export function mergeSpeechSettingsPatch(
     features.dictation = PersistedConfigSchema.shape.features.unwrap().shape.dictation.parse(next);
   }
   if (patch.voiceMode) {
-    const { stt, tts, llm, turnDetection, ...rest } = patch.voiceMode;
+    const { stt, tts, llm, turnDetection, realtime, ...rest } = patch.voiceMode;
     const next = mergeFields(features.voiceMode, rest);
     if (stt) next.stt = mergeSite(features.voiceMode?.stt, stt, "stt");
     if (tts) next.tts = mergeSite(features.voiceMode?.tts, tts, "tts");
     if (llm) next.llm = mergeFields(features.voiceMode?.llm, llm);
+    if (realtime) {
+      const { turnDetection: vad, ...realtimeRest } = realtime;
+      const nextRealtime = mergeFields(features.voiceMode?.realtime, realtimeRest);
+      if (vad) {
+        nextRealtime.turnDetection = mergeFields(features.voiceMode?.realtime?.turnDetection, vad);
+      }
+      next.realtime = nextRealtime;
+    }
     if (turnDetection)
       next.turnDetection = mergeFields(features.voiceMode?.turnDetection, turnDetection);
     features.voiceMode = PersistedConfigSchema.shape.features.unwrap().shape.voiceMode.parse(next);
