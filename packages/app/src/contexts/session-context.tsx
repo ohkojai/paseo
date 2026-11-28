@@ -30,6 +30,7 @@ import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { useHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useVoiceAudioEngineOptional, useVoiceRuntimeOptional } from "@/contexts/voice-context";
+import { handleVoiceEndedActivityLog } from "@/voice/voice-ended";
 import type { AudioPlaybackSource } from "@/audio";
 import {
   selectAgentTimelineState,
@@ -537,6 +538,11 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     const unsubActivity = client.on("activity_log", (message) => {
       if (message.type !== "activity_log") return;
       notifyVoiceAbortFailure(message.payload, toast.error);
+      handleVoiceEndedActivityLog(message.payload, {
+        serverId,
+        voiceRuntime,
+        notifyError: toast.error,
+      });
     });
 
     const unsubTranscription = client.on("transcription_result", (message) => {

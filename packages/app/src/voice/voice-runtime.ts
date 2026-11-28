@@ -177,6 +177,8 @@ export interface VoiceRuntime {
   handleAudioOutput(serverId: string, payload: AudioOutputPayload): void;
   startVoice(serverId: string, agentId: string): Promise<void>;
   stopVoice(): Promise<void>;
+  /** Returns true when the daemon's end of voice stopped the active session. */
+  handleVoiceEndedByServer(serverId: string): boolean;
   destroy(): Promise<void>;
   toggleMute(): void;
   isVoiceModeForAgent(serverId: string, agentId: string): boolean;
@@ -822,6 +824,25 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           resetToDisabledState();
         }
       }
+    },
+
+    handleVoiceEndedByServer(serverId) {
+      if (
+        !state.snapshot.isVoiceMode ||
+        state.snapshot.activeServerId !== serverId ||
+        state.snapshot.phase === "stopping"
+      ) {
+        return false;
+      }
+      // The daemon drops mic chunks after ending voice until a set_voice_mode arrives, so the
+      // ordinary stop (which sends set_voice_mode false) is also what makes a later start clean.
+      void api.stopVoice().catch((error) => {
+        console.warn(
+          `[VoiceRuntime#${instanceId}] Failed to stop after the host ended voice:`,
+          error,
+        );
+      });
+      return true;
     },
 
     async destroy() {

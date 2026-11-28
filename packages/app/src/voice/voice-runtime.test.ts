@@ -358,6 +358,54 @@ describe("voice runtime", () => {
     });
   });
 
+  describe("voice ended by the host", () => {
+    it("stops voice, the mic and the daemon voice mode for the active host", async () => {
+      const adapter = createSessionAdapter();
+      const { runtime, engine } = createRuntime();
+      runtime.registerSession(adapter);
+      await runtime.startVoice("server-1", "agent-1");
+
+      expect(runtime.handleVoiceEndedByServer("server-1")).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(adapter.setVoiceMode).toHaveBeenLastCalledWith(false);
+      expect(engine.stopCapture).toHaveBeenCalled();
+      expect(runtime.getSnapshot()).toMatchObject({ phase: "disabled", isVoiceMode: false });
+    });
+
+    it("ignores the signal when voice is not active", () => {
+      const adapter = createSessionAdapter();
+      const { runtime } = createRuntime();
+      runtime.registerSession(adapter);
+
+      expect(runtime.handleVoiceEndedByServer("server-1")).toBe(false);
+      expect(adapter.setVoiceMode).not.toHaveBeenCalled();
+    });
+
+    it("ignores the signal from a host other than the active one", async () => {
+      const adapter = createSessionAdapter();
+      const { runtime, engine } = createRuntime();
+      runtime.registerSession(adapter);
+      runtime.registerSession(createSessionAdapter("server-2"));
+      await runtime.startVoice("server-1", "agent-1");
+
+      expect(runtime.handleVoiceEndedByServer("server-2")).toBe(false);
+
+      expect(engine.stopCapture).not.toHaveBeenCalled();
+      expect(runtime.getSnapshot().isVoiceMode).toBe(true);
+    });
+
+    it("does not report a second end while voice is already stopping", async () => {
+      const adapter = createSessionAdapter();
+      const { runtime } = createRuntime();
+      runtime.registerSession(adapter);
+      await runtime.startVoice("server-1", "agent-1");
+
+      expect(runtime.handleVoiceEndedByServer("server-1")).toBe(true);
+      expect(runtime.handleVoiceEndedByServer("server-1")).toBe(false);
+    });
+  });
+
   it("does not restart the thinking tone from local detection jitter while waiting", async () => {
     const adapter = createSessionAdapter();
     let resolvePlay!: (duration: number) => void;
