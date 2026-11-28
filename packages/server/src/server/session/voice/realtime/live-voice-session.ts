@@ -42,7 +42,7 @@ import {
 import { LiveEventBridge } from "./live-event-bridge.js";
 import { buildLiveInstructions, buildLiveStartInput } from "./live-instructions.js";
 import { LocalSpeechDetector, LOCAL_SPEECH_SAMPLE_RATE_HZ } from "./local-speech-detector.js";
-import { OutputPacer, type PacedAudioChunk } from "./output-pacer.js";
+import { OUTPUT_BYTES_PER_MS, OutputPacer, type PacedAudioChunk } from "./output-pacer.js";
 import { OUTPUT_GATE_FRAME_BYTES, OutputSpeechGate } from "./output-speech-gate.js";
 import type { ResolvedRealtimeVoiceConfig } from "./realtime-config.js";
 import type { RealtimeAgentContextSource } from "./realtime-agent-host.js";
@@ -388,6 +388,12 @@ export class LiveVoiceSession {
 
   /** The client played audio chunk `id` (`audio_played`). */
   handleAudioPlayed(id: string): void {
+    const expectedEndAt = this.pacer.expectedEndAt(id);
+    if (this.options.config.audioDebug && expectedEndAt !== null) {
+      // Positive: the app finished later than real-time playback would have; it grows by every
+      // gap the app leaves between chunks.
+      this.logger.info({ id, lagMs: this.clock.now() - expectedEndAt }, "Live voice audio played");
+    }
     if (!this.pacer.onAck(id)) {
       this.logger.debug("Ignored audio_played for an untracked chunk");
       return;
@@ -1101,6 +1107,18 @@ export class LiveVoiceSession {
   }
 
   private emitAudioChunk(chunk: PacedAudioChunk): void {
+    if (this.options.config.audioDebug) {
+      this.logger.info(
+        {
+          id: chunk.id,
+          chunkMs: chunk.pcm.length / OUTPUT_BYTES_PER_MS,
+          leadMs: chunk.leadMs,
+          isLast: chunk.isLast,
+          pendingMs: this.pacer.pendingMs,
+        },
+        "Live voice audio chunk",
+      );
+    }
     this.options.emit({
       type: "audio_output",
       payload: {

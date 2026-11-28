@@ -28,6 +28,8 @@ export interface ResolvedRealtimeVoiceConfig {
   baseUrl?: string;
   idleTimeoutMs?: number;
   maxSessionMs?: number;
+  /** `PASEO_REALTIME_AUDIO_DEBUG=1`: log the timing of every output chunk and its ack, never audio. */
+  audioDebug?: boolean;
 }
 
 export type RealtimeVoiceReadinessReasonCode =
@@ -114,6 +116,7 @@ export function resolveRealtimeVoiceConfig(params: {
     voice: firstString(env.PASEO_REALTIME_VOICE, realtime?.voice) ?? DEFAULT_REALTIME_VOICE,
     ...connection,
     ...resolveGuardOverrides(realtime),
+    ...(parseBoolean(env.PASEO_REALTIME_AUDIO_DEBUG) ? { audioDebug: true } : {}),
   };
 }
 
