@@ -232,6 +232,29 @@ describe("OpenAIRealtimeSession connect", () => {
     });
   });
 
+  it("rejects with auth_failed when the upgrade succeeds and the key is refused in-band", async () => {
+    const { server, session } = await createHarness({ acknowledgeSessionUpdate: false });
+    const connecting = session.connect(CONNECT_CONFIG).catch((caught: unknown) => caught);
+    await server.nextClientEvent("session.update");
+
+    server.sendEvent({
+      type: "error",
+      event_id: "event_srv",
+      error: {
+        type: "invalid_request_error",
+        code: "invalid_api_key",
+        message: "Incorrect API key provided.",
+        param: null,
+        event_id: null,
+      },
+    });
+
+    expect(await connecting).toMatchObject({
+      code: "auth_failed",
+      message: expect.stringContaining("Incorrect API key"),
+    });
+  });
+
   it("rejects with connect_failed when nothing is listening", async () => {
     const server = await startFakeOpenAIRealtimeServer();
     const { baseUrl } = server;

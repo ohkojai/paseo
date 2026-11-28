@@ -50,7 +50,10 @@ const SERVER_EVENT = {
 
 // Matched against both error.type and error.code. VERIFIED on the wire (2026-11-27): an account
 // without credits gets type "insufficient_quota" + code "credit_balance_exhausted" as the first
-// frame, then close 1013 "insufficient_quota.credit_balance_exhausted". The rest is UNVERIFIED.
+// frame, then close 1013 "insufficient_quota.credit_balance_exhausted". A bad API key is not an
+// HTTP 401 on upgrade: the socket opens, the first frame is type "invalid_request_error" + code
+// "invalid_api_key" (error.event_id null), then close 3000 "invalid_request_error.invalid_api_key".
+// model_not_found, session_expired and session_not_found are UNVERIFIED.
 // Everything else is recoverable; an error answering session.update is always fatal.
 const FATAL_ERROR_CODES: ReadonlySet<string> = new Set([
   "invalid_api_key",
