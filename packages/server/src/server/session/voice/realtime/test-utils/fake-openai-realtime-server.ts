@@ -28,6 +28,7 @@ export interface FakeRealtimeServer {
   nextClientEvent(type: string): Promise<FakeRealtimeClientEvent>;
   sendEvent(event: Record<string, unknown>): void;
   closeClient(code: number, reason?: string): void;
+  isClientConnected(): boolean;
   close(): Promise<void>;
 }
 
@@ -75,6 +76,9 @@ export async function startFakeOpenAIRealtimeServer(
 
   wss.on("connection", (socket) => {
     client = socket;
+    socket.on("close", () => {
+      if (client === socket) client = null;
+    });
     socket.on("message", (data) => {
       const event = parseClientEvent(data.toString());
       received.push(event);
@@ -111,6 +115,9 @@ export async function startFakeOpenAIRealtimeServer(
     },
     closeClient(code, reason) {
       client?.close(code, reason);
+    },
+    isClientConnected() {
+      return client !== null;
     },
     async close() {
       for (const socket of wss.clients) {
