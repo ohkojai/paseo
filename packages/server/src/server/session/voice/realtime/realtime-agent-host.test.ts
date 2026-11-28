@@ -14,6 +14,7 @@ import {
   createRealtimeAgentContextSource,
   createRealtimeAgentHost,
 } from "./realtime-agent-host.js";
+import { wrapVoiceRequest } from "./voice-request.js";
 
 const AGENT_ID = "agent-1";
 const logger = pino({ level: "silent" });
@@ -106,7 +107,7 @@ describe("realtime agent host", () => {
     test("steers the wrapped text into the agent as a prompt carrying the client message id", async () => {
       const { host, sendPrompt, manager, agentMessages, agentStorage } = createFixture();
 
-      await host.sendVoiceRequest(AGENT_ID, "<voice-request>run the tests</voice-request>", {
+      await host.sendVoiceRequest(AGENT_ID, wrapVoiceRequest("run the tests"), {
         clientMessageId: "msg-1",
       });
 
@@ -114,7 +115,7 @@ describe("realtime agent host", () => {
       const params = sendPrompt.mock.calls[0][0];
       expect(params).toMatchObject({
         agentId: AGENT_ID,
-        prompt: "<voice-request>run the tests</voice-request>",
+        prompt: wrapVoiceRequest("run the tests"),
         messageId: "msg-1",
         activeTurnBehavior: "steer",
         agentManager: manager,
