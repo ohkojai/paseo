@@ -148,7 +148,7 @@ describe("live voice through the daemon", () => {
 
     await vi.waitFor(() => expect(prompts).toHaveLength(1), WAIT);
     expect(unwrapVoiceRequest(prompts[0]).text).toBe("Please run the tests");
-    expect(prompts[0]).toContain("<voice-request>");
+    expect(prompts[0]).toContain("<spoken-input>");
     await vi.waitFor(
       () => expect(activityLogs(received, "transcript")).toContain("Please run the tests"),
       WAIT,

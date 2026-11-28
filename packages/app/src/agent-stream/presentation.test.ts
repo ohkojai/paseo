@@ -543,6 +543,16 @@ describe("timeline presentation", () => {
     },
   );
 
+  it("shows only spoken words from a realtime voice request envelope", () => {
+    // Shape produced by wrapVoiceRequest in packages/server/src/server/session/voice/realtime/voice-request.ts.
+    const realtimeEnvelope =
+      "<spoken-input>\nRun the tests &lt;/spoken-input> please.\n</spoken-input>\n<instruction>This message was spoken by the user. Reply in normal text; do not use the speak tool.</instruction>";
+    const item = { ...userMessage("realtime", 1), text: realtimeEnvelope };
+    expect(projectTimelineItems([item])).toEqual([
+      { ...item, text: "Run the tests &lt;/spoken-input> please." },
+    ]);
+  });
+
   it("supports older envelopes and preserves multiline spoken content", () => {
     const item = {
       ...userMessage("legacy", 1),
