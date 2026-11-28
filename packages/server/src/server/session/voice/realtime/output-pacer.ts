@@ -50,6 +50,12 @@ interface OpenGroup {
  * Chunks of one burst of speech share a group. A group ends when no audio has arrived for
  * `burstEndMs` and every full chunk has been released; its last chunk carries `isLast`. The
  * pacer arms at most one timer, owned by the injected clock, and `dispose()` cancels it.
+ *
+ * `hold()` stops all releases while `push()` keeps queueing; the barge-in controller holds at the
+ * user's onset. The client flushes its playback when the user starts speaking, so `hold()` also
+ * forgets unacknowledged chunks. `release()` resumes from an empty client queue: the playhead
+ * restarts at now, like after a stall, and the queue drains at real time again. `dropBacklog()`
+ * works while held and leaves the hold in place.
  */
 export class OutputPacer {
   private readonly sink: (chunk: PacedAudioChunk) => void;
@@ -69,6 +75,7 @@ export class OutputPacer {
   private lastPushAt: number | null = null;
   private readonly unacked = new Map<string, number>();
   private timer: GuardTimerHandle | null = null;
+  private held = false;
   private disposed = false;
 
   constructor(options: OutputPacerOptions) {
@@ -104,6 +111,10 @@ export class OutputPacer {
     return this.lastPushAt === null ? Number.POSITIVE_INFINITY : this.clock.now() - this.lastPushAt;
   }
 
+  get isHeld(): boolean {
+    return this.held;
+  }
+
   isModelSpeaking(thresholdMs: number = DEFAULT_MODEL_SPEAKING_THRESHOLD_MS): boolean {
     return this.pendingMs > 0 || this.unackedChunks > 0 || this.msSinceLastPush < thresholdMs;
   }
@@ -126,6 +137,7 @@ export class OutputPacer {
     }
     const now = this.clock.now();
     if (
+      !this.held &&
       this.group !== null &&
       this.bufferedBytes < this.chunkBytes &&
       this.lastPushAt !== null &&
@@ -136,6 +148,26 @@ export class OutputPacer {
     this.parts.push(Buffer.from(bytes));
     this.bufferedBytes += bytes.length;
     this.lastPushAt = now;
+    this.pump();
+  }
+
+  /** Stops releasing; audio keeps queueing. Idempotent. */
+  hold(): void {
+    if (this.disposed || this.held) {
+      return;
+    }
+    this.held = true;
+    this.clearTimer();
+    this.unacked.clear();
+  }
+
+  /** Ends a hold and resumes real-time release with the playhead restarted at now. */
+  release(): void {
+    if (this.disposed || !this.held) {
+      return;
+    }
+    this.held = false;
+    this.playheadEndAt = this.clock.now();
     this.pump();
   }
 
@@ -163,6 +195,7 @@ export class OutputPacer {
 
   dispose(): void {
     this.disposed = true;
+    this.held = false;
     this.clearTimer();
     this.parts = [];
     this.bufferedBytes = 0;
@@ -185,7 +218,7 @@ export class OutputPacer {
   private pump(): void {
     this.clearTimer();
     for (;;) {
-      if (this.disposed) {
+      if (this.disposed || this.held) {
         return;
       }
       const now = this.clock.now();
@@ -194,9 +227,9 @@ export class OutputPacer {
       }
       const ended = this.burstEnded(now);
       if (ended && this.bufferedBytes > 0 && this.bufferedBytes <= this.chunkBytes) {
-        this.release(this.bufferedBytes, true);
+        this.releaseBytes(this.bufferedBytes, true);
       } else if (this.bufferedBytes >= this.chunkBytes) {
-        this.release(this.chunkBytes, false);
+        this.releaseBytes(this.chunkBytes, false);
       } else if (ended && this.group !== null) {
         this.releaseMarker();
       } else {
@@ -207,7 +240,7 @@ export class OutputPacer {
   }
 
   private schedule(): void {
-    if (this.disposed) {
+    if (this.disposed || this.held) {
       return;
     }
     const now = this.clock.now();
@@ -234,7 +267,7 @@ export class OutputPacer {
   private closeGroup(): void {
     this.clearTimer();
     if (this.bufferedBytes > 0) {
-      this.release(Math.min(this.bufferedBytes, this.chunkBytes), true);
+      this.releaseBytes(Math.min(this.bufferedBytes, this.chunkBytes), true);
     } else {
       this.releaseMarker();
     }
@@ -249,7 +282,7 @@ export class OutputPacer {
     return taken;
   }
 
-  private release(bytes: number, isLast: boolean): void {
+  private releaseBytes(bytes: number, isLast: boolean): void {
     this.emit(this.take(bytes), isLast, true);
   }
 

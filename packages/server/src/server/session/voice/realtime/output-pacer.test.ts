@@ -402,3 +402,138 @@ describe("OutputPacer byte handling and disposal", () => {
     expect(clock.pendingTimerCount).toBe(0);
   });
 });
+
+describe("OutputPacer hold and release", () => {
+  it("stops releasing on hold while the queue keeps growing", () => {
+    const { clock, pacer, released } = setup();
+    pacer.push(audio(2000));
+    expect(released).toHaveLength(1);
+    pacer.hold();
+    expect(pacer.isHeld).toBe(true);
+
+    pacer.push(audio(3000));
+    clock.advance(10_000);
+
+    expect(released).toHaveLength(1);
+    expect(pacer.pendingMs).toBe(1700 + 3000);
+    expect(clock.pendingTimerCount).toBe(0);
+    expect(pacer.isModelSpeaking()).toBe(true);
+  });
+
+  it("resumes at real time on release with the playhead restarted at now", () => {
+    const { clock, pacer, released } = setup();
+    pacer.push(audio(5000));
+    pacer.hold();
+    clock.advance(100);
+    pacer.release();
+
+    expect(pacer.isHeld).toBe(false);
+    // The playhead restarts at now: one chunk goes out at once, not two.
+    expect(released.map((chunk) => chunk.at)).toEqual([0, 100]);
+
+    clock.advance(30_000);
+    expect(released.reduce((sum, chunk) => sum + chunk.pcm.length, 0)).toBe(5000 * BYTES_PER_MS);
+    expect(released.filter((chunk) => chunk.isLast)).toHaveLength(1);
+    expect(clock.pendingTimerCount).toBe(0);
+  });
+
+  it("restarts after a long hold like a stall: lead 300 ms, not a catch-up burst", () => {
+    const { clock, pacer, released } = setup();
+    pacer.push(audio(300));
+    pacer.hold();
+    pacer.push(audio(6000));
+    clock.advance(5000);
+    pacer.release();
+
+    const atRelease = released.filter((chunk) => chunk.at === 5000);
+    expect(atRelease).toHaveLength(1);
+    clock.advance(299);
+    // Real time again: the 5.3 s of queued audio is not released as a catch-up burst.
+    expect(released.filter((chunk) => chunk.at >= 5000).length).toBeLessThanOrEqual(2);
+  });
+
+  it("does not close the open group on a pause longer than the group gap while held", () => {
+    const { clock, pacer, released } = setup();
+    pacer.push(audio(100));
+    clock.advance(500);
+    expect(released).toHaveLength(1);
+    expect(released[0].isLast).toBe(true);
+
+    const second = setup();
+    second.pacer.push(audio(400));
+    second.pacer.hold();
+    second.clock.advance(2000);
+    second.pacer.push(audio(100));
+
+    expect(second.released).toHaveLength(1);
+    expect(second.released[0].isLast).toBe(false);
+  });
+
+  it("forgets unacknowledged chunks on hold because the client flushes its playback", () => {
+    const { pacer } = setup();
+    pacer.push(audio(1000));
+    expect(pacer.unackedChunks).toBe(1);
+    pacer.hold();
+
+    expect(pacer.unackedChunks).toBe(0);
+  });
+
+  it("treats hold twice, release without hold and release twice as no-ops", () => {
+    const { clock, pacer, released } = setup();
+    pacer.push(audio(2000));
+    pacer.release();
+    expect(released).toHaveLength(1);
+
+    pacer.hold();
+    pacer.hold();
+    pacer.release();
+    const afterFirstRelease = released.length;
+    pacer.release();
+
+    expect(released).toHaveLength(afterFirstRelease);
+    clock.advance(10_000);
+    expect(released.filter((chunk) => chunk.isLast)).toHaveLength(1);
+  });
+
+  it("drops the backlog while held and stays held", () => {
+    const { clock, pacer, released } = setup();
+    pacer.push(audio(2000));
+    pacer.hold();
+
+    expect(pacer.dropBacklog()).toEqual({ droppedMs: 1700 });
+    // The open group is closed with a marker so the client retires it.
+    expect(released[released.length - 1].isLast).toBe(true);
+    expect(pacer.isHeld).toBe(true);
+
+    pacer.push(audio(500));
+    clock.advance(5000);
+    expect(released).toHaveLength(2);
+
+    pacer.release();
+    clock.advance(5000);
+    expect(released.reduce((sum, chunk) => sum + chunk.pcm.length, 0)).toBe(
+      (300 + PACER_GROUP_END_MARKER_MS + 500) * BYTES_PER_MS,
+    );
+  });
+
+  it("releases an unfinished tail with isLast after the hold ends", () => {
+    const { clock, pacer, released } = setup();
+    pacer.hold();
+    pacer.push(audio(150));
+    clock.advance(1000);
+    pacer.release();
+
+    expect(released).toHaveLength(1);
+    expect(released[0]).toMatchObject({ isLast: true });
+    expect(chunkMs(released[0])).toBe(150);
+  });
+
+  it("dispose clears the hold and ignores hold and release afterwards", () => {
+    const { pacer } = setup();
+    pacer.hold();
+    pacer.dispose();
+    expect(pacer.isHeld).toBe(false);
+    pacer.hold();
+    expect(pacer.isHeld).toBe(false);
+  });
+});
