@@ -209,6 +209,29 @@ describe("OpenAIRealtimeSession connect", () => {
     expect(error).toMatchObject({ code: "rate_limited", httpStatus: 429, retryAfterMs: 7000 });
   });
 
+  it("rejects with quota_exhausted when the first frame is a credit-balance error", async () => {
+    const { server, session } = await createHarness({ acknowledgeSessionUpdate: false });
+    const connecting = session.connect(CONNECT_CONFIG).catch((caught: unknown) => caught);
+    await server.nextClientEvent("session.update");
+
+    server.sendEvent({
+      type: "error",
+      event_id: "event_srv",
+      error: {
+        type: "insufficient_quota",
+        code: "credit_balance_exhausted",
+        message: "You have no credits remaining.",
+        param: null,
+        event_id: null,
+      },
+    });
+
+    expect(await connecting).toMatchObject({
+      code: "quota_exhausted",
+      message: expect.stringContaining("no credits remaining"),
+    });
+  });
+
   it("rejects with connect_failed when nothing is listening", async () => {
     const server = await startFakeOpenAIRealtimeServer();
     const { baseUrl } = server;
@@ -602,12 +625,12 @@ describe("OpenAIRealtimeSession errors and close", () => {
     server.sendEvent({
       type: "error",
       event_id: "s1",
-      error: { type: "invalid_request_error", code: "insufficient_quota", message: "No quota" },
+      error: { type: "insufficient_quota", code: "credit_balance_exhausted", message: "No quota" },
     });
     await closed;
 
     expect(events.map((event) => event.type)).toEqual(["error", "closed"]);
-    expect(events[0]).toMatchObject({ recoverable: false, code: "insufficient_quota" });
+    expect(events[0]).toMatchObject({ recoverable: false, code: "credit_balance_exhausted" });
   });
 
   it("treats a later session.update failure as fatal", async () => {

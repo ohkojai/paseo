@@ -159,6 +159,7 @@ export type RealtimeVendorErrorCode =
   | "connect_failed"
   | "auth_failed"
   | "rate_limited"
+  | "quota_exhausted"
   | "connect_timeout"
   | "session_config_rejected"
   | "closed_during_connect"

@@ -50,14 +50,22 @@ const SERVER_EVENT = {
   error: "error",
 } as const;
 
-// UNVERIFIED: this list of error codes that make the session unusable. Everything else is
-// recoverable; an error answering session.update is always fatal.
+// Matched against both error.type and error.code. VERIFIED on the wire (2026-11-27): an account
+// without credits gets type "insufficient_quota" + code "credit_balance_exhausted" as the first
+// frame, then close 1013 "insufficient_quota.credit_balance_exhausted". The rest is UNVERIFIED.
+// Everything else is recoverable; an error answering session.update is always fatal.
 const FATAL_ERROR_CODES: ReadonlySet<string> = new Set([
   "invalid_api_key",
   "insufficient_quota",
+  "credit_balance_exhausted",
   "model_not_found",
   "session_expired",
   "session_not_found",
+]);
+
+const QUOTA_ERROR_CODES: ReadonlySet<string> = new Set([
+  "insufficient_quota",
+  "credit_balance_exhausted",
 ]);
 
 const FUNCTION_CALL_ITEM_TYPE = "function_call";
@@ -576,8 +584,21 @@ export class OpenAIRealtimeSession implements RealtimeVendorSession {
       return;
     }
 
-    const recoverable =
-      clientEventType !== CLIENT_EVENT.sessionUpdate && !FATAL_ERROR_CODES.has(code);
+    const fatalCode = [error.code, error.type].some(
+      (value) => value && FATAL_ERROR_CODES.has(value),
+    );
+    if (waiter && correlatedEventId === null && fatalCode) {
+      const quota = [error.code, error.type].some((value) => value && QUOTA_ERROR_CODES.has(value));
+      waiter.reject(
+        new RealtimeVendorError(
+          quota ? "quota_exhausted" : "auth_failed",
+          `OpenAI realtime refused the session: ${message}`,
+        ),
+      );
+      return;
+    }
+
+    const recoverable = clientEventType !== CLIENT_EVENT.sessionUpdate && !fatalCode;
     this.emit({ type: "error", recoverable, code, message, clientEventType });
     if (!recoverable) {
       this.close();
