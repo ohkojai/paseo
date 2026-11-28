@@ -96,6 +96,10 @@ const variants = {
 };
 
 const variant = variants[appVariant] ?? variants.production;
+const iosBundleIdentifier =
+  variant === variants.development && process.env.PASEO_IOS_BUNDLE_ID?.trim()
+    ? process.env.PASEO_IOS_BUNDLE_ID.trim()
+    : variant.packageId;
 const nativeReleaseVersion = getNativeReleaseVersion(pkg.version);
 
 export default {
@@ -114,7 +118,7 @@ export default {
         NSMicrophoneUsageDescription: "This app needs access to the microphone for voice commands.",
         ITSAppUsesNonExemptEncryption: false,
       },
-      bundleIdentifier: variant.packageId,
+      bundleIdentifier: iosBundleIdentifier,
       ...(variant.googleServiceInfoPlist
         ? { googleServicesFile: variant.googleServiceInfoPlist }
         : {}),

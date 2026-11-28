@@ -499,8 +499,11 @@ APP_VARIANT=development npx expo run:ios --device
 
 `APP_VARIANT=development` is required. The `ios` npm script does not set it, and `app.config.js` defaults
 to `production` — so a bare `npm run ios` builds `sh.paseo` and collides with the App Store install instead
-of the `sh.paseo.debug` dev client. Ignore prebuild's `--non-interactive is not supported` warning; use
-`CI=1` if you need non-interactive.
+of the `sh.paseo.debug` dev client. Set `PASEO_IOS_BUNDLE_ID` on both commands to give the development
+variant a different iOS bundle identifier, for example when your signing team can't register `sh.paseo.debug`;
+the production variant and Android ignore it. The Firebase plist (`GoogleService-Info.debug.plist`) still
+carries the original bundle id, so push notifications won't work under an override. Ignore prebuild's
+`--non-interactive is not supported` warning; use `CI=1` if you need non-interactive.
 
 ### Signing needs a working Apple ID token in Xcode
 
