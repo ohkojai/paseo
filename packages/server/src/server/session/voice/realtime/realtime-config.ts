@@ -5,7 +5,7 @@ import {
 } from "../../../persisted-config.js";
 import type { z } from "zod";
 
-export const DEFAULT_REALTIME_MODEL = "gpt-realtime-2.1-mini";
+export const DEFAULT_REALTIME_MODEL = "gpt-live-1.1";
 export const DEFAULT_REALTIME_VOICE = "marin";
 
 export type VoiceEngine = z.infer<typeof VoiceEngineSchema>;
@@ -13,12 +13,6 @@ export type RealtimeVoiceVendor = z.infer<typeof RealtimeVoiceVendorSchema>;
 
 type VoiceModeFeature = NonNullable<NonNullable<PersistedConfig["features"]>["voiceMode"]>;
 type RealtimeFeature = NonNullable<VoiceModeFeature["realtime"]>;
-
-export interface RealtimeTurnDetectionOverrides {
-  threshold?: number;
-  prefixPaddingMs?: number;
-  silenceDurationMs?: number;
-}
 
 export interface ResolvedRealtimeVoiceConfig {
   engine: VoiceEngine;
@@ -32,7 +26,6 @@ export interface ResolvedRealtimeVoiceConfig {
   // Secret. Never log it or put it in readiness or diagnostic output.
   apiKey?: string;
   baseUrl?: string;
-  turnDetection?: RealtimeTurnDetectionOverrides;
   idleTimeoutMs?: number;
   maxSessionMs?: number;
 }
@@ -96,10 +89,9 @@ function resolveConnection(
 
 function resolveGuardOverrides(
   realtime: RealtimeFeature | undefined,
-): Pick<ResolvedRealtimeVoiceConfig, "turnDetection" | "idleTimeoutMs" | "maxSessionMs"> {
-  const { turnDetection, idleTimeoutMs, maxSessionMs } = realtime ?? {};
+): Pick<ResolvedRealtimeVoiceConfig, "idleTimeoutMs" | "maxSessionMs"> {
+  const { idleTimeoutMs, maxSessionMs } = realtime ?? {};
   return {
-    ...(turnDetection ? { turnDetection } : {}),
     ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
     ...(maxSessionMs !== undefined ? { maxSessionMs } : {}),
   };

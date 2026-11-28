@@ -219,7 +219,7 @@ describe("server config", () => {
       {
         env: {
           PASEO_VOICE_ENGINE: "realtime",
-          PASEO_REALTIME_MODEL: "gpt-realtime-2.1",
+          PASEO_REALTIME_MODEL: "gpt-live-1.1",
           PASEO_REALTIME_VOICE: "cedar",
         },
       },
@@ -232,7 +232,7 @@ describe("server config", () => {
     ]);
     expect(config.speech?.realtime).toMatchObject({
       engine: "realtime",
-      model: "gpt-realtime-2.1",
+      model: "gpt-live-1.1",
       voice: "cedar",
     });
   });

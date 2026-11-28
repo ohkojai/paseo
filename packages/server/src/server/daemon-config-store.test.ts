@@ -1940,7 +1940,7 @@ describe("DaemonConfigStore speech settings", () => {
     expect(applied).toEqual([]);
   });
 
-  test("round trips the voice engine and realtime settings without exposing the key", async () => {
+  test("round trips the voice engine and realtime settings without exposing the key, ignoring the retired turn detection", async () => {
     const { paseoHome, store, applied } = createSpeechStore();
 
     const result = await store.patch({
@@ -1948,7 +1948,7 @@ describe("DaemonConfigStore speech settings", () => {
         voiceMode: {
           engine: "realtime",
           realtime: {
-            model: "gpt-realtime-2.1",
+            model: "gpt-live-1.1",
             voice: "cedar",
             apiKey: " sk-realtime ",
             turnDetection: { silenceDurationMs: 800 },
@@ -1959,19 +1959,17 @@ describe("DaemonConfigStore speech settings", () => {
 
     expect(result.features?.voiceMode.engine).toBe("realtime");
     expect(result.features?.voiceMode.realtime).toEqual({
-      model: "gpt-realtime-2.1",
+      model: "gpt-live-1.1",
       voice: "cedar",
       hasApiKey: true,
-      turnDetection: { silenceDurationMs: 800 },
     });
     expect(JSON.stringify(result)).not.toContain("sk-realtime");
     expect(loadPersistedConfig(paseoHome).features?.voiceMode).toEqual({
       engine: "realtime",
       realtime: {
-        model: "gpt-realtime-2.1",
+        model: "gpt-live-1.1",
         voice: "cedar",
         apiKey: "sk-realtime",
-        turnDetection: { silenceDurationMs: 800 },
       },
     });
     expect(applied).toHaveLength(1);
@@ -1979,13 +1977,12 @@ describe("DaemonConfigStore speech settings", () => {
     await store.patch({
       features: {
         voiceMode: {
-          realtime: { voice: null, apiKey: null, turnDetection: { silenceDurationMs: null } },
+          realtime: { voice: null, apiKey: null },
         },
       },
     });
     expect(loadPersistedConfig(paseoHome).features?.voiceMode?.realtime).toEqual({
-      model: "gpt-realtime-2.1",
-      turnDetection: {},
+      model: "gpt-live-1.1",
     });
 
     await store.patch({ features: { voiceMode: { engine: null } } });
@@ -2007,7 +2004,7 @@ describe("DaemonConfigStore speech settings", () => {
       {},
       {
         PASEO_VOICE_ENGINE: "realtime",
-        PASEO_REALTIME_MODEL: "gpt-realtime-2.1",
+        PASEO_REALTIME_MODEL: "gpt-live-1.1",
         PASEO_REALTIME_VOICE: "cedar",
       },
     );

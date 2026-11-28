@@ -251,7 +251,7 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
     voiceMode: {
       enabled, llm, stt: SpeechSttConfig, turnDetection, tts: SpeechTtsConfig,
       engine?: "cascaded" | "realtime",   // absent means cascaded
-      realtime?: { enabled, vendor, model, voice, apiKey, baseUrl, turnDetection, idleTimeoutMs, maxSessionMs }
+      realtime?: { enabled, vendor, model, voice, apiKey, baseUrl, idleTimeoutMs, maxSessionMs }
     }
   },
   log: {
@@ -377,8 +377,10 @@ it regardless of provider. `providers.local.modelsDir` remains shared storage.
 See [Voice configuration](../public-docs/voice.md) for fields, examples and env precedence.
 
 `features.voiceMode.engine` selects the voice engine; `realtime` configures the speech-to-speech
-engine (`PASEO_VOICE_ENGINE`, `PASEO_REALTIME_MODEL`, `PASEO_REALTIME_VOICE` override). Its API key
-resolves from `realtime.apiKey`, then the `voiceMode.stt` and `voiceMode.tts` OpenAI keys, then
+GPT-Live engine (default model `gpt-live-1.1`; `PASEO_VOICE_ENGINE`, `PASEO_REALTIME_MODEL`,
+`PASEO_REALTIME_VOICE` override). GPT-Live has no turn-detection settings, the model decides when
+to listen and speak. Its API key resolves from `realtime.apiKey`, then the `voiceMode.stt` and
+`voiceMode.tts` OpenAI keys, then
 `OPENAI_API_KEY`. With the realtime engine the speech runtime does not require the local voice
 models; dictation keeps its own. `realtime-config.ts` owns resolution and readiness.
 

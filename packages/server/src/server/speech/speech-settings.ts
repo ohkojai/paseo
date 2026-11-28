@@ -208,12 +208,9 @@ export function mergeSpeechSettingsPatch(
     if (tts) next.tts = mergeSite(features.voiceMode?.tts, tts, "tts");
     if (llm) next.llm = mergeFields(features.voiceMode?.llm, llm);
     if (realtime) {
-      const { turnDetection: vad, ...realtimeRest } = realtime;
-      const nextRealtime = mergeFields(features.voiceMode?.realtime, realtimeRest);
-      if (vad) {
-        nextRealtime.turnDetection = mergeFields(features.voiceMode?.realtime?.turnDetection, vad);
-      }
-      next.realtime = nextRealtime;
+      // COMPAT(realtimeTurnDetection): never shipped, accepted and ignored, remove after 2027-06-01
+      const { turnDetection: _ignoredTurnDetection, ...realtimeRest } = realtime;
+      next.realtime = mergeFields(features.voiceMode?.realtime, realtimeRest);
     }
     if (turnDetection)
       next.turnDetection = mergeFields(features.voiceMode?.turnDetection, turnDetection);

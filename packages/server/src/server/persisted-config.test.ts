@@ -664,11 +664,10 @@ describe("PersistedConfigSchema voice mode config", () => {
       realtime: {
         enabled: true,
         vendor: "openai",
-        model: "gpt-realtime-2.1-mini",
+        model: "gpt-live-1.1",
         voice: "marin",
         apiKey: "sk-test",
         baseUrl: "https://api.example.test/v1",
-        turnDetection: { threshold: 0.6, prefixPaddingMs: 300, silenceDurationMs: 700 },
         idleTimeoutMs: 300000,
         maxSessionMs: 10800000,
       },
@@ -683,7 +682,10 @@ describe("PersistedConfigSchema voice mode config", () => {
     { name: "an unknown engine", voiceMode: { engine: "walkie-talkie" } },
     { name: "an unknown vendor", voiceMode: { realtime: { vendor: "acme" } } },
     { name: "an unknown realtime key", voiceMode: { realtime: { temperature: 1 } } },
-    { name: "an unknown VAD key", voiceMode: { realtime: { turnDetection: { mode: "x" } } } },
+    {
+      name: "the removed realtime turn detection",
+      voiceMode: { realtime: { turnDetection: { silenceDurationMs: 700 } } },
+    },
     { name: "a non-positive idle timeout", voiceMode: { realtime: { idleTimeoutMs: 0 } } },
   ])("rejects $name", ({ voiceMode }) => {
     expect(() => PersistedConfigSchema.parse({ features: { voiceMode } })).toThrow();

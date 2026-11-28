@@ -152,14 +152,6 @@ const FeatureRealtimeVoiceSchema = z
     model: z.string().trim().min(1).optional(),
     voice: z.string().trim().min(1).optional(),
     ...OpenAiConnectionFields,
-    turnDetection: z
-      .object({
-        threshold: z.number().min(0).max(1).optional(),
-        prefixPaddingMs: z.number().int().nonnegative().optional(),
-        silenceDurationMs: z.number().int().positive().optional(),
-      })
-      .strict()
-      .optional(),
     idleTimeoutMs: z.number().int().positive().optional(),
     maxSessionMs: z.number().int().positive().optional(),
   })

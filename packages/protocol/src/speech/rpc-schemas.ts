@@ -29,12 +29,6 @@ export const SpeechTtsSettingsSchema = z.union([
   z.object({ provider: z.string(), ...ModelFields }).passthrough(),
 ]);
 
-const RealtimeTurnDetectionFields = {
-  threshold: z.number().optional(),
-  prefixPaddingMs: z.number().optional(),
-  silenceDurationMs: z.number().optional(),
-};
-
 // Read side: the API key never leaves the daemon, `hasApiKey` reports whether one is stored.
 const RealtimeVoiceSettingsSchema = z
   .object({
@@ -44,7 +38,8 @@ const RealtimeVoiceSettingsSchema = z
     voice: z.string().optional(),
     hasApiKey: z.boolean().optional(),
     baseUrl: z.string().optional(),
-    turnDetection: z.object(RealtimeTurnDetectionFields).passthrough().optional(),
+    // COMPAT(realtimeTurnDetection): never shipped, accepted and ignored, remove after 2027-06-01
+    turnDetection: z.object({}).passthrough().optional(),
     idleTimeoutMs: z.number().optional(),
     maxSessionMs: z.number().optional(),
   })
@@ -129,14 +124,8 @@ const RealtimeVoiceSettingsPatchSchema = z
     voice: z.string().nullable().optional(),
     apiKey: z.string().nullable().optional(),
     baseUrl: z.string().nullable().optional(),
-    turnDetection: z
-      .object({
-        threshold: z.number().nullable().optional(),
-        prefixPaddingMs: z.number().nullable().optional(),
-        silenceDurationMs: z.number().nullable().optional(),
-      })
-      .passthrough()
-      .optional(),
+    // COMPAT(realtimeTurnDetection): never shipped, accepted and ignored, remove after 2027-06-01
+    turnDetection: z.object({}).passthrough().optional(),
     idleTimeoutMs: z.number().nullable().optional(),
     maxSessionMs: z.number().nullable().optional(),
   })

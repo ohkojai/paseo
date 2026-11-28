@@ -22,7 +22,7 @@ describe("resolveRealtimeVoiceConfig", () => {
       model: DEFAULT_REALTIME_MODEL,
       voice: DEFAULT_REALTIME_VOICE,
     });
-    expect(DEFAULT_REALTIME_MODEL).toBe("gpt-realtime-2.1-mini");
+    expect(DEFAULT_REALTIME_MODEL).toBe("gpt-live-1.1");
     expect(DEFAULT_REALTIME_VOICE).toBe("marin");
   });
 
@@ -37,7 +37,6 @@ describe("resolveRealtimeVoiceConfig", () => {
             model: " custom-model ",
             voice: "cedar",
             baseUrl: "https://example.test/v1",
-            turnDetection: { threshold: 0.7, silenceDurationMs: 900 },
             idleTimeoutMs: 1000,
             maxSessionMs: 2000,
           },
@@ -51,7 +50,6 @@ describe("resolveRealtimeVoiceConfig", () => {
       model: "custom-model",
       voice: "cedar",
       baseUrl: "https://example.test/v1",
-      turnDetection: { threshold: 0.7, silenceDurationMs: 900 },
       idleTimeoutMs: 1000,
       maxSessionMs: 2000,
     });

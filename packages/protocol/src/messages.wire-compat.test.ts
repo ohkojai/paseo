@@ -732,7 +732,7 @@ test("realtime voice engine settings survive wire reads and patches", () => {
         realtime: {
           enabled: true,
           vendor: "openai",
-          model: "gpt-realtime-2.1-mini",
+          model: "gpt-live-1.1",
           voice: "marin",
           hasApiKey: true,
           turnDetection: { threshold: 0.6, silenceDurationMs: 700 },
