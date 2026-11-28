@@ -311,6 +311,37 @@ export class ResponseRateCap {
   }
 }
 
+export interface DelegationRateGuardOptions {
+  now: () => number;
+  maxDelegations?: number;
+  windowMs?: number;
+}
+
+/** Trips when more than `maxDelegations` (default 6) delegations land within `windowMs` (60s). */
+export class DelegationRateGuard {
+  private readonly maxDelegations: number;
+  private readonly window: SlidingWindow;
+  private isTripped = false;
+
+  constructor(options: DelegationRateGuardOptions) {
+    this.maxDelegations = options.maxDelegations ?? 6;
+    this.window = new SlidingWindow(options.windowMs ?? 60_000, options.now);
+  }
+
+  get tripped(): boolean {
+    return this.isTripped;
+  }
+
+  /** Records one delegation and returns whether the guard is tripped. */
+  record(): boolean {
+    this.window.add();
+    if (this.window.count() > this.maxDelegations) {
+      this.isTripped = true;
+    }
+    return this.isTripped;
+  }
+}
+
 export interface ToolChainGuardOptions {
   maxCalls?: number;
 }

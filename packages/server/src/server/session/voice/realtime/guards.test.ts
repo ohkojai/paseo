@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DelegationRateGuard,
   ErrorBurstGuard,
   IdleGuard,
   ReconnectBackoff,
@@ -262,6 +263,31 @@ describe("ResponseRateCap", () => {
     clock.advance(MINUTE);
 
     expect(cap.tryAcquire()).toBe(true);
+  });
+});
+
+describe("DelegationRateGuard", () => {
+  it("trips on the seventh delegation within a minute", () => {
+    const clock = new ManualClock();
+    const guard = new DelegationRateGuard({ now: () => clock.now() });
+
+    const results = Array.from({ length: 7 }, () => guard.record());
+
+    expect(results).toEqual([false, false, false, false, false, false, true]);
+    expect(guard.tripped).toBe(true);
+  });
+
+  it("does not count delegations older than the window", () => {
+    const clock = new ManualClock();
+    const guard = new DelegationRateGuard({ now: () => clock.now() });
+    for (let index = 0; index < 6; index += 1) {
+      guard.record();
+    }
+
+    clock.advance(MINUTE);
+
+    expect(guard.record()).toBe(false);
+    expect(guard.tripped).toBe(false);
   });
 });
 

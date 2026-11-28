@@ -97,12 +97,13 @@ export interface LiveEventBridgeOptions {
   pollMs?: number;
 }
 
-type EntryKind = "permission" | "decision" | "error" | "finished";
+type EntryKind = "permission" | "decision" | "error" | "info" | "finished";
 
 const KIND_PRIORITY: Record<EntryKind, number> = {
   decision: 0,
   permission: 0,
   error: 1,
+  info: 1,
   finished: 2,
 };
 
@@ -169,6 +170,7 @@ export class LiveEventBridge {
   private pollTimer: GuardTimerHandle | null = null;
   private inFlight: InFlight | null = null;
   private spokenId: string | null = null;
+  private infoCounter = 0;
   private unsubscribe: (() => void) | null = null;
   private disposed = false;
 
@@ -308,6 +310,56 @@ export class LiveEventBridge {
     this.flush();
   }
 
+  /**
+   * Text the model must say verbatim that belongs to no agent event (a reprompt). Goes through the
+   * same quiet gate and speech verification as every spoken delivery.
+   */
+  pushSpokenInfo(text: string): void {
+    if (this.disposed) {
+      return;
+    }
+    this.infoCounter += 1;
+    const id = `info:${this.infoCounter}`;
+    this.seenIds.add(id);
+    this.addEntry({
+      id,
+      kind: "info",
+      event: null,
+      permission: null,
+      runKey: id,
+      spokenText: text,
+      noteText: text,
+    });
+    this.flush();
+  }
+
+  /**
+   * The user pressed stop: nothing queued is spoken anymore. Each queued or in-flight spoken
+   * delivery is sent as a silent note instead (an entry whose note cannot be sent stays queued),
+   * and permission requests stay pending so the user can still answer them.
+   */
+  dropPendingSpeech(): void {
+    if (this.disposed) {
+      return;
+    }
+    const flight = this.inFlight;
+    if (flight && flight.entry.kind !== "permission") {
+      this.clearInFlightTimer();
+      this.inFlight = null;
+      flight.entry.spokenPending = true;
+    }
+    for (const [id, entry] of this.entries) {
+      if (entry.kind === "permission" || !entry.spokenPending) {
+        continue;
+      }
+      if (this.trySendNote(entry.noteText, this.gate.delegationIdFor(entry.runKey))) {
+        this.deliveredIds.add(id);
+        this.entries.delete(id);
+      }
+    }
+    this.flush();
+  }
+
   /** The model started speaking. Confirms the spoken delivery in flight, if any. */
   onModelSpeechStarted(): void {
     const flight = this.inFlight;
@@ -427,7 +479,7 @@ export class LiveEventBridge {
 
   private isStale(entry: Entry, now: number): boolean {
     return (
-      (entry.kind === "finished" || entry.kind === "decision") &&
+      (entry.kind === "finished" || entry.kind === "decision" || entry.kind === "info") &&
       now - entry.enqueuedAt > this.maxAgeMs
     );
   }

@@ -557,6 +557,118 @@ describe("LiveEventBridge voice decisions", () => {
   });
 });
 
+describe("LiveEventBridge spoken info", () => {
+  it("speaks verbatim through a say guide once quiet, and verifies the speech", () => {
+    const h = createHarness();
+    h.gate.modelSpeaking = true;
+    h.bridge.pushSpokenInfo("Sorry, should I approve or deny that?");
+    h.clock.advance(SECOND);
+    expect(h.calls).toEqual([]);
+
+    h.gate.modelSpeaking = false;
+    h.clock.advance(200);
+
+    expect(h.calls).toEqual([
+      { kind: "guide", text: buildSayGuide("Sorry, should I approve or deny that?") },
+    ]);
+    h.clock.advance(3 * SECOND);
+    expect(h.calls).toHaveLength(1);
+    h.clock.advance(SECOND);
+    expect(h.calls.filter((call) => call.kind === "guide")).toHaveLength(2);
+  });
+
+  it("is sent as a note instead once it is older than the age limit", () => {
+    const h = createHarness();
+    h.gate.userSpeaking = true;
+    h.bridge.pushSpokenInfo("Sorry, should I approve or deny that?");
+
+    h.clock.advance(121 * SECOND);
+
+    expect(h.spoken).toEqual([]);
+    expect(h.notes).toEqual([
+      { kind: "note", text: "Sorry, should I approve or deny that?", delegationId: "d1" },
+    ]);
+  });
+});
+
+describe("LiveEventBridge dropPendingSpeech", () => {
+  it("sends queued spoken deliveries as silent notes and never speaks them", () => {
+    const h = createHarness();
+    h.gate.modelSpeaking = true;
+    h.bridge.push(finished("f1", "Refactored the parser."));
+    h.bridge.push(runError("e1", "boom"));
+    h.bridge.pushSpokenInfo("Sorry?");
+
+    h.bridge.dropPendingSpeech();
+    h.gate.modelSpeaking = false;
+    h.clock.advance(10 * SECOND);
+
+    expect(h.spoken).toEqual([]);
+    expect(h.notes.map((note) => note.text)).toEqual([
+      expect.stringContaining("Refactored the parser."),
+      expect.stringContaining("boom"),
+      "Sorry?",
+    ]);
+    expect(h.notes.map((note) => note.delegationId)).toEqual(["d1", "d1", "d1"]);
+    expect(h.bridge.pendingCount).toBe(0);
+    expect(h.bridge.delivered).toEqual(["f1", "e1", "info:1"]);
+  });
+
+  it("keeps a queued permission request pending and speaks it once quiet", () => {
+    const h = createHarness();
+    h.gate.modelSpeaking = true;
+    h.bridge.push(permission("p1"));
+    h.bridge.push(finished("f1"));
+
+    h.bridge.dropPendingSpeech();
+    h.gate.modelSpeaking = false;
+    h.clock.advance(SECOND);
+
+    expect(h.notes).toHaveLength(1);
+    expect(h.spoken).toEqual([{ kind: "guide", text: buildSayGuide(PERMISSION_TEXT) }]);
+  });
+
+  it("turns a delivery in flight into a note and does not re-queue it", () => {
+    const h = createHarness();
+    h.bridge.push(finished("f1"));
+    expect(h.spoken).toHaveLength(1);
+
+    h.bridge.dropPendingSpeech();
+    h.clock.advance(10 * SECOND);
+
+    expect(h.spoken).toHaveLength(1);
+    expect(h.notes).toHaveLength(1);
+    expect(h.bridge.pendingCount).toBe(0);
+  });
+
+  it("leaves an announced permission in flight alone", () => {
+    const h = createHarness();
+    h.bridge.push(permission("p1"));
+    expect(h.spoken).toHaveLength(1);
+
+    h.bridge.dropPendingSpeech();
+    h.bridge.onModelSpeechStarted();
+
+    expect(h.notes).toEqual([]);
+    expect(h.bridge.delivered).toEqual(["p1"]);
+  });
+
+  it("keeps an entry whose note cannot be sent and sends the note later", () => {
+    const h = createHarness();
+    h.gate.modelSpeaking = true;
+    h.bridge.push(finished("f1"));
+    h.failures.note = true;
+
+    h.bridge.dropPendingSpeech();
+    expect(h.bridge.pendingCount).toBe(1);
+
+    h.failures.note = false;
+    h.bridge.dropPendingSpeech();
+    expect(h.notes).toHaveLength(1);
+    expect(h.bridge.pendingCount).toBe(0);
+  });
+});
+
 describe("LiveEventBridge speech verification", () => {
   it("counts a delivery as dropped without model speech within 3 s and re-queues it", () => {
     const h = createHarness();
