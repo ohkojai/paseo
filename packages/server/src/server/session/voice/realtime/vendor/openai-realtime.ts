@@ -17,7 +17,9 @@ import {
  * OpenAI classic Realtime API (GA) over WebSocket.
  *
  * Every vendor string lives in this file. Names marked UNVERIFIED come from the docs summary or
- * from memory and have not been observed on the wire; the paid smoke test corrects them here.
+ * from memory and have not been observed on the wire; the paid smoke test
+ * (`packages/server/scripts/realtime-smoke.ts`) corrects them here. Everything else was observed
+ * against `gpt-realtime-2.1-mini` on 2026-11-27.
  */
 
 const DEFAULT_BASE_URL = "wss://api.openai.com/v1/realtime";
@@ -36,14 +38,11 @@ const CLIENT_EVENT = {
 } as const;
 
 const SERVER_EVENT = {
-  // UNVERIFIED: that session.updated is always sent after a valid session.update.
   sessionUpdated: "session.updated",
   speechStarted: "input_audio_buffer.speech_started",
   speechStopped: "input_audio_buffer.speech_stopped",
   inputTranscriptionCompleted: "conversation.item.input_audio_transcription.completed",
-  // UNVERIFIED: GA renamed response.audio.delta to response.output_audio.delta.
   audioDelta: "response.output_audio.delta",
-  // UNVERIFIED: GA renamed response.audio_transcript.done to response.output_audio_transcript.done.
   outputTranscriptDone: "response.output_audio_transcript.done",
   responseCreated: "response.created",
   responseDone: "response.done",
@@ -553,7 +552,7 @@ export class OpenAIRealtimeSession implements RealtimeVendorSession {
         this.emitMalformed("response.done function_call item is missing call_id or name");
         continue;
       }
-      // UNVERIFIED: status values on function_call items (assumed completed | incomplete).
+      // Observed status on a finished call: "completed". "incomplete" is assumed for cut-off calls.
       if (call.data.status === "incomplete" || this.emittedToolCallIds.has(call.data.call_id)) {
         continue;
       }
