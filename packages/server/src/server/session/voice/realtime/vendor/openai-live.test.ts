@@ -217,6 +217,20 @@ describe("OpenAILiveSession connect", () => {
     expect(error.message).toContain("Unknown parameter");
   });
 
+  it("rejects with session_config_rejected for an uncorrelated error before session.started", async () => {
+    const { server, session } = await createHarness({ autoStart: false });
+    const connecting = rejection(session.connect(CONNECT_CONFIG));
+    await server.nextClientEvent("session.start");
+    server.sendError({
+      type: "invalid_request_error",
+      code: "unknown_parameter",
+      message: "Unknown parameter: 'session.tools'.",
+    });
+    const error = await connecting;
+    expect(error.code).toBe("session_config_rejected");
+    expect(error.message).toContain("session.tools");
+  });
+
   it("rejects with auth_failed on an in-band invalid key error before session.started", async () => {
     const { server, session } = await createHarness({ autoStart: false });
     const connecting = rejection(session.connect(CONNECT_CONFIG));
@@ -246,6 +260,7 @@ describe("OpenAILiveSession connect", () => {
     const authError = await rejection(unauthorized.session.connect(CONNECT_CONFIG));
     expect(authError.code).toBe("auth_failed");
     expect(authError.httpStatus).toBe(401);
+    expect(unauthorized.events).toEqual([]);
 
     const limited = await createHarness({
       rejectUpgrade: { status: 429, headers: { "Retry-After": "7" } },

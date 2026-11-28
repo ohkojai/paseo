@@ -81,10 +81,11 @@ const CLOSE_REASONS: ReadonlySet<string> = new Set([
   "connection_lost",
 ]);
 
-// Matched against both error.type and error.code. UNVERIFIED for GPT-Live: the codes below come
-// from the classic Realtime API (VERIFIED there on 2026-11-27: a bad key opens the socket, sends
-// an in-band error, then closes; no credits arrives as an in-band error with close 1013 before the
-// first event). Everything else is recoverable; an error answering session.start is always fatal.
+// Matched against both error.type and error.code. VERIFIED 2026-11-27: an invalid key is an HTTP
+// 401 on the upgrade (no in-band error), handled by classifyUpgradeFailure. The in-band codes below
+// are UNVERIFIED for GPT-Live (they come from the classic Realtime API, where a bad key and an
+// empty balance both arrived as an in-band error before the first event); an account without
+// credit cannot be reproduced on demand. Everything else after session.started is recoverable.
 const AUTH_ERROR_CODES: ReadonlySet<string> = new Set(["invalid_api_key", "authentication_error"]);
 const QUOTA_ERROR_CODES: ReadonlySet<string> = new Set([
   "insufficient_quota",
@@ -287,6 +288,7 @@ export class OpenAILiveSession implements LiveVendorSession {
   private ready = false;
   private closeRequested = false;
   private closedEmitted = false;
+  private connectFailed = false;
   private eventCounter = 0;
   private pendingInputByte: number | null = null;
   private pendingOutputByte: number | null = null;
@@ -328,6 +330,7 @@ export class OpenAILiveSession implements LiveVendorSession {
           return;
         }
         settled = true;
+        this.connectFailed = true;
         this.clearConnectWaiter();
         reject(error);
         socket.terminate();
@@ -526,6 +529,9 @@ export class OpenAILiveSession implements LiveVendorSession {
   }
 
   private emit(event: LiveVendorEvent): void {
+    if (this.connectFailed) {
+      return;
+    }
     for (const listener of this.listeners) {
       try {
         listener(event);
@@ -701,17 +707,20 @@ export class OpenAILiveSession implements LiveVendorSession {
     const quota = matchesAny(QUOTA_ERROR_CODES, identifiers);
     const fatalCode = auth || quota || matchesAny(OTHER_FATAL_ERROR_CODES, identifiers);
 
+    // Before session.started every error ends the attempt. VERIFIED 2026-11-27: start rejections
+    // (unknown parameter, invalid voice) can arrive WITHOUT a client_event_id, after which the
+    // server closes the socket about two seconds later.
     const waiter = this.connectWaiter;
-    if (waiter && (auth || quota)) {
-      waiter.reject(
-        new LiveVendorError(
-          quota ? "quota_exhausted" : "auth_failed",
-          `OpenAI live refused the session: ${message}`,
-        ),
-      );
-      return;
-    }
-    if (waiter && (correlatedEventId === waiter.startEventId || fatalCode)) {
+    if (waiter) {
+      if (auth || quota) {
+        waiter.reject(
+          new LiveVendorError(
+            quota ? "quota_exhausted" : "auth_failed",
+            `OpenAI live refused the session: ${message}`,
+          ),
+        );
+        return;
+      }
       waiter.reject(
         new LiveVendorError("session_config_rejected", `session.start rejected: ${message}`),
       );
