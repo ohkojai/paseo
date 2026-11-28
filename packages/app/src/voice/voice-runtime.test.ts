@@ -52,7 +52,7 @@ function createAudioPayload(args: {
   } as const;
 }
 
-function createServerInfo(): DaemonServerInfo {
+function createServerInfo(options?: { realtimeVoice?: boolean }): DaemonServerInfo {
   return {
     serverId: "server-1",
     hostname: "host",
@@ -63,17 +63,27 @@ function createServerInfo(): DaemonServerInfo {
         voice: { enabled: true, reason: "" },
       },
     },
+    ...(options?.realtimeVoice ? { features: { realtimeVoice: true } } : {}),
   };
 }
 
 function createRuntime(options?: {
   engine?: AudioEngine;
   getServerInfo?: (serverId: string) => DaemonServerInfo | null;
+  voiceEngine?: string | null | Error;
+  thinkingToneEnabled?: boolean;
 }) {
   const engine = options?.engine ?? createAudioEngineMock();
   const runtime = createVoiceRuntime({
     engine,
-    getServerInfo: options?.getServerInfo ?? (() => createServerInfo()),
+    getServerInfo: options?.getServerInfo ?? (() => createServerInfo({ realtimeVoice: true })),
+    getVoiceEngine: async () => {
+      if (options?.voiceEngine instanceof Error) {
+        throw options.voiceEngine;
+      }
+      return options?.voiceEngine ?? null;
+    },
+    isThinkingToneEnabled: () => options?.thinkingToneEnabled ?? false,
     activateKeepAwake: vi.fn().mockResolvedValue(undefined),
     deactivateKeepAwake: vi.fn().mockResolvedValue(undefined),
   });
@@ -274,6 +284,126 @@ describe("voice runtime", () => {
 
     await vi.advanceTimersByTimeAsync(1);
     expect(engine.play).toHaveBeenCalled();
+  });
+
+  describe("thinking tone gating", () => {
+    async function waitForTone(options: Parameters<typeof createRuntime>[0]) {
+      const adapter = createSessionAdapter();
+      const { runtime, engine } = createRuntime(options);
+      runtime.registerSession(adapter);
+      await runtime.startVoice("server-1", "agent-1");
+      runtime.onTurnEvent("server-1", "agent-1", "turn_started");
+      await vi.advanceTimersByTimeAsync(THINKING_TONE_MIN_SILENCE_MS + 100);
+      return engine;
+    }
+
+    it.each([false, true])(
+      "plays the tone on the cascaded engine when the setting is %s",
+      async (thinkingToneEnabled) => {
+        const engine = await waitForTone({ voiceEngine: "cascaded", thinkingToneEnabled });
+        expect(engine.play).toHaveBeenCalled();
+      },
+    );
+
+    it("suppresses the tone on the realtime engine while the setting is off", async () => {
+      const engine = await waitForTone({ voiceEngine: "realtime", thinkingToneEnabled: false });
+      expect(engine.play).not.toHaveBeenCalled();
+    });
+
+    it("plays the tone on the realtime engine once the setting is on", async () => {
+      const engine = await waitForTone({ voiceEngine: "realtime", thinkingToneEnabled: true });
+      expect(engine.play).toHaveBeenCalled();
+    });
+
+    it.each([
+      ["an unknown engine", "something-new"],
+      ["an unreadable engine", new Error("config unavailable")],
+      ["a missing engine", null],
+    ])("treats %s as cascaded", async (_name, voiceEngine) => {
+      const engine = await waitForTone({ voiceEngine, thinkingToneEnabled: false });
+      expect(engine.play).toHaveBeenCalled();
+    });
+
+    it("treats a host without the realtime feature as cascaded", async () => {
+      const engine = await waitForTone({
+        voiceEngine: "realtime",
+        thinkingToneEnabled: false,
+        getServerInfo: () => createServerInfo(),
+      });
+      expect(engine.play).toHaveBeenCalled();
+    });
+
+    it("re-reads the engine on every start", async () => {
+      const adapter = createSessionAdapter();
+      let voiceEngine = "realtime";
+      const engine = createAudioEngineMock();
+      const runtime = createVoiceRuntime({
+        engine,
+        getServerInfo: () => createServerInfo({ realtimeVoice: true }),
+        getVoiceEngine: async () => voiceEngine,
+        isThinkingToneEnabled: () => false,
+        activateKeepAwake: vi.fn().mockResolvedValue(undefined),
+        deactivateKeepAwake: vi.fn().mockResolvedValue(undefined),
+      });
+      runtime.registerSession(adapter);
+
+      await runtime.startVoice("server-1", "agent-1");
+      await runtime.stopVoice();
+      voiceEngine = "cascaded";
+      await runtime.startVoice("server-1", "agent-1");
+      runtime.onTurnEvent("server-1", "agent-1", "turn_started");
+      await vi.advanceTimersByTimeAsync(THINKING_TONE_MIN_SILENCE_MS + 100);
+
+      expect(engine.play).toHaveBeenCalled();
+    });
+  });
+
+  describe("voice ended by the host", () => {
+    it("stops voice, the mic and the daemon voice mode for the active host", async () => {
+      const adapter = createSessionAdapter();
+      const { runtime, engine } = createRuntime();
+      runtime.registerSession(adapter);
+      await runtime.startVoice("server-1", "agent-1");
+
+      expect(runtime.handleVoiceEndedByServer("server-1")).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(adapter.setVoiceMode).toHaveBeenLastCalledWith(false);
+      expect(engine.stopCapture).toHaveBeenCalled();
+      expect(runtime.getSnapshot()).toMatchObject({ phase: "disabled", isVoiceMode: false });
+    });
+
+    it("ignores the signal when voice is not active", () => {
+      const adapter = createSessionAdapter();
+      const { runtime } = createRuntime();
+      runtime.registerSession(adapter);
+
+      expect(runtime.handleVoiceEndedByServer("server-1")).toBe(false);
+      expect(adapter.setVoiceMode).not.toHaveBeenCalled();
+    });
+
+    it("ignores the signal from a host other than the active one", async () => {
+      const adapter = createSessionAdapter();
+      const { runtime, engine } = createRuntime();
+      runtime.registerSession(adapter);
+      runtime.registerSession(createSessionAdapter("server-2"));
+      await runtime.startVoice("server-1", "agent-1");
+
+      expect(runtime.handleVoiceEndedByServer("server-2")).toBe(false);
+
+      expect(engine.stopCapture).not.toHaveBeenCalled();
+      expect(runtime.getSnapshot().isVoiceMode).toBe(true);
+    });
+
+    it("does not report a second end while voice is already stopping", async () => {
+      const adapter = createSessionAdapter();
+      const { runtime } = createRuntime();
+      runtime.registerSession(adapter);
+      await runtime.startVoice("server-1", "agent-1");
+
+      expect(runtime.handleVoiceEndedByServer("server-1")).toBe(true);
+      expect(runtime.handleVoiceEndedByServer("server-1")).toBe(false);
+    });
   });
 
   it("does not restart the thinking tone from local detection jitter while waiting", async () => {

@@ -2555,6 +2555,8 @@ export const zhCN: TranslationResources = {
         info: "语音模式会转写你说的话，并朗读智能体的回复。",
         enabled: "语音模式",
         enabledHint: "免手动与智能体对话",
+        thinkingTone: "智能体工作时播放等待提示音",
+        thinkingToneHint: "仅适用于实时语音。保存在此设备上。",
       },
       openai: {
         apiKey: "API 密钥",

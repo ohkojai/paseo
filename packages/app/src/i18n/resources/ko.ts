@@ -2592,6 +2592,8 @@ export const ko: TranslationResources = {
         info: "음성 모드는 말한 내용을 텍스트로 옮기고 에이전트의 답변을 소리 내어 읽어 줍니다.",
         enabled: "음성 모드",
         enabledHint: "손을 쓰지 않고 에이전트와 대화하세요",
+        thinkingTone: "에이전트 작업 중 대기 톤 재생",
+        thinkingToneHint: "실시간 음성에만 적용됩니다. 이 기기에 저장됩니다.",
       },
       openai: {
         apiKey: "API 키",

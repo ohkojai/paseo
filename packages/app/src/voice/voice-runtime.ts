@@ -64,6 +64,9 @@ export interface VoiceSessionAdapter {
 export interface VoiceRuntimeDeps {
   engine: AudioEngine;
   getServerInfo(serverId: string): DaemonServerInfo | null;
+  /** The host's `features.voiceMode.engine`; null when it cannot be read, which means cascaded. */
+  getVoiceEngine(serverId: string): Promise<string | null>;
+  isThinkingToneEnabled(): boolean;
   activateKeepAwake(tag: string): Promise<void>;
   deactivateKeepAwake(tag: string): Promise<void>;
 }
@@ -84,6 +87,7 @@ interface RuntimeState {
   turnInProgress: boolean;
   serverSpeechDetected: boolean;
   transportReady: boolean;
+  isRealtimeEngine: boolean;
   generation: number;
   segmentDurationTimer: ReturnType<typeof setInterval> | null;
   lastDisplayVolumePublishMs: number;
@@ -173,6 +177,8 @@ export interface VoiceRuntime {
   handleAudioOutput(serverId: string, payload: AudioOutputPayload): void;
   startVoice(serverId: string, agentId: string): Promise<void>;
   stopVoice(): Promise<void>;
+  /** Returns true when the daemon's end of voice stopped the active session. */
+  handleVoiceEndedByServer(serverId: string): boolean;
   destroy(): Promise<void>;
   toggleMute(): void;
   isVoiceModeForAgent(serverId: string, agentId: string): boolean;
@@ -195,6 +201,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     turnInProgress: false,
     serverSpeechDetected: false,
     transportReady: false,
+    isRealtimeEngine: false,
     generation: 0,
     segmentDurationTimer: null,
     lastDisplayVolumePublishMs: 0,
@@ -430,6 +437,9 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
   }
 
   function canPlayCue(): boolean {
+    if (state.isRealtimeEngine && !deps.isThinkingToneEnabled()) {
+      return false;
+    }
     return (
       state.snapshot.isVoiceMode &&
       state.snapshot.phase === "waiting" &&
@@ -512,6 +522,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
   function resetToDisabledState(): void {
     state.transportReady = false;
+    state.isRealtimeEngine = false;
     state.turnInProgress = false;
     state.serverSpeechDetected = false;
     state.lastDisplayVolumePublishMs = 0;
@@ -752,6 +763,11 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           console.warn("[VoiceRuntime] Failed to activate keep-awake:", error);
         });
 
+        const voiceEngine = serverInfo?.features?.realtimeVoice
+          ? await deps.getVoiceEngine(serverId).catch(() => null)
+          : null;
+        state.isRealtimeEngine = voiceEngine === "realtime";
+
         await deps.engine.initialize();
         await session.adapter.setVoiceMode(true, agentId);
         enabledCurrentVoiceMode = true;
@@ -808,6 +824,25 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           resetToDisabledState();
         }
       }
+    },
+
+    handleVoiceEndedByServer(serverId) {
+      if (
+        !state.snapshot.isVoiceMode ||
+        state.snapshot.activeServerId !== serverId ||
+        state.snapshot.phase === "stopping"
+      ) {
+        return false;
+      }
+      // The daemon drops mic chunks after ending voice until a set_voice_mode arrives, so the
+      // ordinary stop (which sends set_voice_mode false) is also what makes a later start clean.
+      void api.stopVoice().catch((error) => {
+        console.warn(
+          `[VoiceRuntime#${instanceId}] Failed to stop after the host ended voice:`,
+          error,
+        );
+      });
+      return true;
     },
 
     async destroy() {

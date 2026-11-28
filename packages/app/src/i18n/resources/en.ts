@@ -2714,6 +2714,8 @@ export const en = {
         info: "Voice mode transcribes what you say and reads agent replies aloud.",
         enabled: "Voice mode",
         enabledHint: "Talk with your agents hands-free",
+        thinkingTone: "Thinking tone while the agent works",
+        thinkingToneHint: "Realtime voice only. Saved on this device.",
       },
       openai: {
         apiKey: "API key",

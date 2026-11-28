@@ -9,6 +9,9 @@ import {
 } from "react";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useSessionStore } from "@/stores/session-store";
+import { queryClient } from "@/data/query-client";
+import { APP_SETTINGS_QUERY_KEY, type AppSettings } from "@/hooks/use-settings/storage";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { createAudioEngine } from "@/audio";
 import type { AudioEngine } from "@/audio";
 import {
@@ -136,6 +139,17 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
       engine,
       getServerInfo: (serverId) =>
         useSessionStore.getState().getSession(serverId)?.serverInfo ?? null,
+      getVoiceEngine: async (serverId) => {
+        const client = getHostRuntimeStore().getClient(serverId);
+        if (!client) {
+          return null;
+        }
+        const { config } = await client.getDaemonConfig();
+        return config.features?.voiceMode.engine ?? null;
+      },
+      isThinkingToneEnabled: () =>
+        queryClient.getQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY)?.thinkingToneWhileWorking ===
+        true,
       activateKeepAwake: async (tag) => {
         await activateKeepAwakeAsync(tag);
       },

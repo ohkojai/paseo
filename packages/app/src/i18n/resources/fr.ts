@@ -2638,6 +2638,8 @@ export const fr: TranslationResources = {
         info: "Le mode vocal transcrit ce que vous dites et lit à voix haute les réponses de l'agent.",
         enabled: "Mode vocal",
         enabledHint: "Parlez à vos agents sans les mains",
+        thinkingTone: "Tonalité d'attente pendant que l'agent travaille",
+        thinkingToneHint: "Voix en temps réel uniquement. Enregistré sur cet appareil.",
       },
       openai: {
         apiKey: "Clé d'API",

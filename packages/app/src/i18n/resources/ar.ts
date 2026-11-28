@@ -2616,6 +2616,8 @@ export const ar: TranslationResources = {
         info: "يحوّل وضع الصوت كلامك إلى نص ويقرأ ردود الوكيل بصوت عالٍ.",
         enabled: "وضع الصوت",
         enabledHint: "تحدّث مع وكلائك دون استخدام يديك",
+        thinkingTone: "نغمة التفكير أثناء عمل الوكيل",
+        thinkingToneHint: "للصوت الفوري فقط. تُحفظ على هذا الجهاز.",
       },
       openai: {
         apiKey: "مفتاح API",
