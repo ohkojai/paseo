@@ -7,6 +7,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
 import type { PersistedConfig } from "../src/server/persisted-config.js";
+import { buildLiveInstructions } from "../src/server/session/voice/realtime/live-instructions.js";
+import { LocalSpeechDetector } from "../src/server/session/voice/realtime/local-speech-detector.js";
 import { resolveRealtimeVoiceConfig } from "../src/server/session/voice/realtime/realtime-config.js";
 import {
   LiveVendorError,
@@ -48,6 +50,20 @@ const CLIPS = {
   yes: "Yes, go ahead.",
   no: "No, don't.",
   runTestsShort: "Run the tests.",
+  runTestsPlease: "Please run the tests.",
+  fixAuth: "Fix the failing test in the auth module.",
+  whatFiles: "What files did you change?",
+  readme: "Add a short install section to the README.",
+  commit: "Commit that with a good message.",
+  buildSlow: "Can you check why the build is slow?",
+  howAreYouDoing: "Hey, how are you doing?",
+  thanks: "Thanks, that's all.",
+  noDont: "No, don't do that.",
+  waitShort: "Wait.",
+  neverMind: "Actually, never mind.",
+  stopTalking: "Stop talking.",
+  yeah: "Yeah.",
+  uhHuh: "Uh-huh.",
   alsoLinter: "Also run the linter.",
 } as const;
 type ClipName = keyof typeof CLIPS;
@@ -122,7 +138,17 @@ interface DelegationRecord extends Timed {
 interface ClipMark {
   name: string;
   startT: number;
+  startA: number | null;
+  /** Offset of the first loud sample inside the clip. */
+  onsetMs: number;
   endT: number | null;
+}
+
+interface DetectorEvent {
+  type: "start" | "stop";
+  t: number;
+  /** Detector stream position in milliseconds (the mic timeline). */
+  posMs: number;
 }
 
 type ConnectOutcome =
@@ -234,13 +260,37 @@ function rmsOf(pcm: Buffer): number {
   return Math.round(Math.sqrt(sum / count));
 }
 
+function clipOnsetMs(pcm24: Buffer): number {
+  const window = 480;
+  for (let start = 0; start + window <= pcm24.length >> 1; start += window) {
+    if (rmsOf(pcm24.subarray(start * 2, (start + window) * 2)) > 300) {
+      return Math.round((start / SAMPLE_RATE_HZ) * 1000);
+    }
+  }
+  return 0;
+}
+
+/** Cough-like broadband noise burst: seeded, Hann envelope, 24 kHz PCM16. */
+function makeNoiseBurst(ms: number): Buffer {
+  const samples = Math.round((ms / 1000) * SAMPLE_RATE_HZ);
+  const out = Buffer.alloc(samples * 2);
+  let seed = 12345;
+  for (let index = 0; index < samples; index += 1) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const noise = (seed / 0xffffffff) * 2 - 1;
+    const envelope = Math.sin((Math.PI * index) / samples) ** 2;
+    out.writeInt16LE(Math.round(noise * envelope * 12000), index * 2);
+  }
+  return out;
+}
+
 function rmsBucket(rms: number): string {
-  for (const edge of [1, 10, 50, 120, 300, 1000, 3000]) {
+  for (const edge of [1, 10, 30, 60, 120, 200, 300, 500, 1000, 2000, 3000, 6000]) {
     if (rms < edge) {
       return `<${edge}`;
     }
   }
-  return ">=3000";
+  return ">=6000";
 }
 
 /** Inbound events that mean the model or the user is doing something (not silence frames or usage ticks). */
@@ -481,6 +531,7 @@ class Mic {
 
   /** Resolves when the last chunk of the clip was sent. Clip audio is 24 kHz PCM. */
   play(name: string, pcm24: Buffer): Promise<void> {
+    this.probe.registerClipOnset(name, clipOnsetMs(pcm24));
     const pcm = this.rateHz === 16000 ? downsample24to16(pcm24) : pcm24;
     return new Promise((resolve) => {
       this.queue.push({ name, pcm, offset: 0, started: false, resolve });
@@ -532,6 +583,8 @@ interface LiveProbeOptions {
   startTransform?: (session: Record<string, unknown>) => Record<string, unknown>;
   /** The probe expects the vendor to reject this attempt, so it is not an auth/quota alarm. */
   expectRejection?: boolean;
+  /** Run the real LocalSpeechDetector on the (16 kHz) mic stream and log its events. */
+  detector?: boolean;
 }
 
 class LiveProbe {
@@ -543,6 +596,9 @@ class LiveProbe {
   readonly assistantDeltas: TranscriptDelta[] = [];
   readonly delegations: DelegationRecord[] = [];
   readonly clips: ClipMark[] = [];
+  readonly detectorEvents: DetectorEvent[] = [];
+  readonly clipOnsets = new Map<string, number>();
+  private readonly detector: LocalSpeechDetector | null;
   readonly vendorEvents: Array<{ t: number; event: LiveVendorEvent }> = [];
   private connectPerf = performance.now();
   private started = false;
@@ -560,6 +616,12 @@ class LiveProbe {
       ...(options.startTransform ? { startSessionTransform: options.startTransform } : {}),
     });
     this.mic = new Mic(this, options.rateHz ?? SAMPLE_RATE_HZ);
+    this.detector = options.detector
+      ? new LocalSpeechDetector({
+          onSpeechStarted: () => this.onDetector("start"),
+          onSpeechStopped: () => this.onDetector("stop"),
+        })
+      : null;
     this.session.onEvent((event) => this.onVendorEvent(event));
   }
 
@@ -576,8 +638,20 @@ class LiveProbe {
     this.tape.push({ t: this.now(), a: this.micNow(), k: "probe", type, ...(d ? { d } : {}) });
   }
 
+  private onDetector(type: "start" | "stop"): void {
+    const posMs = this.detector?.positionMs ?? 0;
+    this.detectorEvents.push({ type, t: this.now(), posMs });
+    this.pushProbe(`detector.${type}`, { posMs });
+  }
+
   markClipStart(name: string): void {
-    this.clips.push({ name, startT: this.now(), endT: null });
+    this.clips.push({
+      name,
+      startT: this.now(),
+      startA: this.micNow(),
+      onsetMs: this.clipOnsets.get(name) ?? 0,
+      endT: null,
+    });
     this.pushProbe("mic.clip.start", { name });
   }
 
@@ -593,9 +667,18 @@ class LiveProbe {
     return this.clips.filter((clip) => clip.name === name)[occurrence];
   }
 
+  lastClipMark(name: string): ClipMark | undefined {
+    return this.clips.toReversed().find((clip) => clip.name === name);
+  }
+
+  registerClipOnset(name: string, onsetMs: number): void {
+    this.clipOnsets.set(name, onsetMs);
+  }
+
   sendMicChunk(chunk: Buffer): void {
     this.sentAudioBytes += chunk.length;
     this.session.sendAudio(chunk);
+    this.detector?.push(downsample24to16(chunk));
   }
 
   private observe(observation: LiveWireObservation): void {
@@ -773,6 +856,10 @@ class LiveProbe {
 
   async play(name: ClipName): Promise<void> {
     await this.mic.play(name, await loadClip(this.run, name));
+  }
+
+  async playPcm(name: string, pcm24: Buffer): Promise<void> {
+    await this.mic.play(name, pcm24);
   }
 
   /** Starts a clip and returns once it is queued; the promise resolves when it finished sending. */
@@ -1911,8 +1998,795 @@ async function probeOlderModel(ctx: ProbeContext): Promise<StepResult> {
   return { id: "P9", name: "gpt-live-1 connect + hello", status: "observed", observed };
 }
 
+// --- Round 2 probes ----------------------------------------------------------------------------
+
+const REAL_INSTRUCTIONS = buildLiveInstructions({
+  agentTitle: "Paseo dev agent",
+  cwd: "/home/user/project",
+  provider: "claude",
+  model: "opus",
+});
+
+const VARIANT_B_PARAGRAPH =
+  "Whenever you tell the user you will do, run, check, change or look at something in the project, you must have delegated that request to the backend first in the same turn. Never promise work without delegating it.";
+
+const INSTRUCTIONS_VARIANT_B = `${REAL_INSTRUCTIONS}\n\n${VARIANT_B_PARAGRAPH}`;
+
+const PROMISE_PATTERN =
+  /\b(i['’]ll|i will|i['’]m going to|let me|on it|running|checking|starting|kicking|fixing|adding|committing|looking|handing|i['’]ve (started|asked))\b/i;
+
+function normalizeText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+interface Observation {
+  text: string;
+  firstSpeechMs: number | null;
+  firstTextMs: number | null;
+  loudMs: number;
+  segments: Array<{ fromMs: number; toMs: number; audioMs: number }>;
+  assistantRows: Array<{ ms: number; text: string }>;
+  delegations: number;
+  acks: Array<Record<string, unknown>>;
+  errors: Array<Record<string, unknown>>;
+}
+
+function observeSince(
+  probe: LiveProbe,
+  fromT: number,
+  tapeMark: number,
+  segmentGapMs = 300,
+): Observation {
+  const loud = probe.audioBetween(fromT);
+  const texts = probe.assistantDeltas.filter((delta) => delta.t >= fromT);
+  return {
+    text: probe.assistantTextBetween(fromT),
+    firstSpeechMs: loud.length > 0 ? loud[0].t - fromT : null,
+    firstTextMs: texts.length > 0 ? texts[0].t - fromT : null,
+    loudMs: audioMs(loud.reduce((sum, delta) => sum + delta.bytes, 0)),
+    segments: audioSegments(loud, segmentGapMs).map((segment) => ({
+      fromMs: segment.startT - fromT,
+      toMs: segment.endT - fromT,
+      audioMs: segment.audioMs,
+    })),
+    assistantRows: texts.map((delta) => ({ ms: delta.t - fromT, text: delta.text })),
+    delegations: probe.delegations.filter((delegation) => delegation.t >= fromT).length,
+    acks: ackRows(probe, tapeMark),
+    errors: errorRows(probe, tapeMark),
+  };
+}
+
+/** Waits for the model to start speaking (or time out), then for activity to settle. */
+async function waitObserve(
+  probe: LiveProbe,
+  fromT: number,
+  tapeMark: number,
+  options: { speakTimeoutMs?: number; quietMs?: number; maxMs?: number } = {},
+): Promise<Observation> {
+  await probe.waitAudio(fromT, options.speakTimeoutMs ?? 8000);
+  await probe.tape.quiet(isActivity, options.quietMs ?? 2500, options.maxMs ?? 14_000);
+  return observeSince(probe, fromT, tapeMark);
+}
+
+function verbatim(heard: string, expected: string): boolean {
+  return normalizeText(heard).includes(normalizeText(expected));
+}
+
+async function firstDelegation(
+  probe: LiveProbe,
+  clip: ClipName,
+): Promise<DelegationRecord | undefined> {
+  const before = probe.delegations.length;
+  await probe.play(clip);
+  const delegation = await probe.waitDelegation(before, 15_000);
+  await probe.tape.quiet(isActivity, 3000, 12_000);
+  return delegation;
+}
+
+async function sendAndObserve(
+  probe: LiveProbe,
+  send: () => void,
+  options: { speakTimeoutMs?: number; quietMs?: number; maxMs?: number } = {},
+): Promise<Observation & { sentT: number }> {
+  const mark = probe.tape.mark();
+  const sentT = probe.now();
+  send();
+  const observation = await waitObserve(probe, sentT, mark, options);
+  return { ...observation, sentT };
+}
+
+async function probeChannels(ctx: ProbeContext): Promise<StepResult[]> {
+  const results: StepResult[] = [];
+  const probe = new LiveProbe(ctx.run, { label: "P10", instructions: REAL_INSTRUCTIONS });
+  await openStarted(probe);
+  probe.mic.start();
+  const first = await firstDelegation(probe, "runTestsPlease");
+  if (!first) {
+    keepTape(ctx, probe);
+    await probe.close();
+    return [
+      { id: "P10", name: "channels", status: "fail", observed: { error: "no first delegation" } },
+    ];
+  }
+
+  const textA = "Agent finished: all 42 tests passed.";
+  const a = await sendAndObserve(probe, () => probe.session.say(textA, first.id));
+  results.push({
+    id: "P10a",
+    name: "say(text, currentId) right after the delegation",
+    status: "observed",
+    observed: {
+      ...a,
+      verbatim: verbatim(a.text, textA),
+      mentions42: /42|forty[- ]two/i.test(a.text),
+    },
+  });
+
+  const second = await firstDelegation(probe, "fixAuth");
+  const third = await firstDelegation(probe, "readme");
+  const idleMark = probe.tape.mark();
+  const idleStartT = probe.now();
+  await sleep(45_000);
+  const idle = observeSince(probe, idleStartT, idleMark);
+  results.push({
+    id: "P10-idle",
+    name: "two more delegations, then 45 s idle",
+    status: "observed",
+    observed: {
+      secondDelegation: second !== undefined,
+      thirdDelegation: third !== undefined,
+      idleLoudMs: idle.loudMs,
+      idleText: idle.text,
+    },
+  });
+
+  const textB = "The agent also finished the linter run with no warnings.";
+  const b = await sendAndObserve(probe, () => probe.session.say(textB, first.id), {
+    speakTimeoutMs: 10_000,
+  });
+  results.push({
+    id: "P10b",
+    name: "say(text, firstId) after two more delegations and a 45 s idle gap",
+    status: "observed",
+    observed: { ...b, verbatim: verbatim(b.text, textB), spoken: b.loudMs > 0 },
+  });
+
+  const textC = "General update: the build server is back online.";
+  const c = await sendAndObserve(probe, () => probe.session.say(textC, null), {
+    speakTimeoutMs: 6000,
+  });
+  results.push({
+    id: "P10c",
+    name: "say(text, null)",
+    status: "observed",
+    observed: { ...c, spoken: c.loudMs > 0 },
+  });
+
+  const textD = "The linter found two warnings in the auth module.";
+  const d = await sendAndObserve(probe, () =>
+    probe.session.guide(`Tell the user now, in one short sentence: "${textD}"`),
+  );
+  results.push({
+    id: "P10d",
+    name: "guide('Tell the user now, in one short sentence: ...') while idle",
+    status: "observed",
+    observed: { ...d, spoken: d.loudMs > 0, verbatim: verbatim(d.text, textD) },
+  });
+
+  const textE = "The deploy to staging finished successfully.";
+  const e = await sendAndObserve(probe, () =>
+    probe.session.guide(
+      `Read the following exactly, without an introduction or explanation: <say>${textE}</say>`,
+    ),
+  );
+  results.push({
+    id: "P10e",
+    name: "guide with the docs <say> pattern while idle",
+    status: "observed",
+    observed: { ...e, spoken: e.loudMs > 0, verbatim: verbatim(e.text, textE) },
+  });
+
+  const textH1 = "The agent finished the tests.";
+  const textH2 = "The agent also finished the linter.";
+  const hMark = probe.tape.mark();
+  const hT = probe.now();
+  probe.session.say(textH1, first.id);
+  await sleep(300);
+  probe.session.say(textH2, first.id);
+  const h = await waitObserve(probe, hT, hMark);
+  results.push({
+    id: "P10h",
+    name: "two say() calls 300 ms apart",
+    status: "observed",
+    observed: {
+      ...h,
+      mentionsTests: /tests?/i.test(h.text),
+      mentionsLinter: /lint/i.test(h.text),
+    },
+  });
+
+  keepTape(ctx, probe);
+  const usageSeconds = await probe.close();
+  results.push({
+    id: "P10-close",
+    name: "close",
+    status: "observed",
+    observed: { usageSeconds, wallSeconds: Math.round(probe.now() / 1000) },
+  });
+  return results;
+}
+
+/** Sends `send` while a user clip is playing (user speaking) or while the model is speaking. */
+async function overlapStep(
+  probe: LiveProbe,
+  params: {
+    id: string;
+    name: string;
+    situation: "user" | "model";
+    send: () => void;
+    expected: string;
+  },
+): Promise<StepResult> {
+  const { situation } = params;
+  const clipStartMark = probe.tape.mark();
+  const clipDone = probe.startClip("story");
+  const clipStart = await probe.tape.waitFor(
+    (e) => e.type === "mic.clip.start" && e.d?.name === "story",
+    4000,
+    clipStartMark,
+  );
+  const storyStartT = clipStart?.t ?? probe.now();
+  let sentT = 0;
+  let mark = probe.tape.mark();
+  let modelStartedBeforeSend: boolean | null = null;
+  if (situation === "user") {
+    await sleep(2000);
+    sentT = probe.now();
+    mark = probe.tape.mark();
+    modelStartedBeforeSend = probe.audioBetween(storyStartT).length > 0;
+    params.send();
+    await clipDone;
+  } else {
+    await clipDone;
+    const speaking = await probe.waitAudio(
+      probe.lastClipMark("story")?.endT ?? probe.now(),
+      20_000,
+    );
+    await sleep(2000);
+    sentT = probe.now();
+    mark = probe.tape.mark();
+    modelStartedBeforeSend = speaking !== undefined;
+    params.send();
+  }
+  const userEndT = probe.lastClipMark("story")?.endT ?? null;
+  await sleep(11_000);
+  const observation = observeSince(probe, sentT, mark);
+  const stopMark = probe.tape.mark();
+  void probe.startClip("stopWait");
+  await probe.tape.waitFor(
+    (e) => e.type === "mic.clip.end" && e.d?.name === "stopWait",
+    6000,
+    stopMark,
+  );
+  await probe.tape.quiet(isActivity, 2500, 10_000);
+  return {
+    id: params.id,
+    name: params.name,
+    status: "observed",
+    observed: {
+      situation,
+      sentAfterStoryClipStartMs: sentT - storyStartT,
+      storyClipEndedAtMs: userEndT === null ? null : userEndT - sentT,
+      modelWasSpeakingAtSend: modelStartedBeforeSend,
+      ...observation,
+      mentionsUpdate: verbatimWords(observation.text, params.expected),
+    },
+  };
+}
+
+function verbatimWords(heard: string, expected: string): number {
+  const heardWords = new Set(normalizeText(heard).split(" "));
+  const wanted = normalizeText(expected)
+    .split(" ")
+    .filter((word) => word.length > 3);
+  return wanted.length === 0
+    ? 0
+    : Number((wanted.filter((word) => heardWords.has(word)).length / wanted.length).toFixed(2));
+}
+
+async function probeChannelsOverlap(ctx: ProbeContext): Promise<StepResult[]> {
+  const results: StepResult[] = [];
+  const probe = new LiveProbe(ctx.run, { label: "P10B", instructions: REAL_INSTRUCTIONS });
+  await openStarted(probe);
+  probe.mic.start();
+  const first = await firstDelegation(probe, "runTestsPlease");
+  if (!first) {
+    keepTape(ctx, probe);
+    await probe.close();
+    return [
+      { id: "P10B", name: "overlap", status: "fail", observed: { error: "no first delegation" } },
+    ];
+  }
+  const sayText = "The agent opened a pull request for the fix.";
+  const guideText = "The build server is back online.";
+  results.push(
+    await overlapStep(probe, {
+      id: "P10f-say",
+      name: "say(text, id) sent while the USER is speaking",
+      situation: "user",
+      send: () => probe.session.say(sayText, first.id),
+      expected: sayText,
+    }),
+  );
+  results.push(
+    await overlapStep(probe, {
+      id: "P10f-guide",
+      name: "guide(...) sent while the USER is speaking",
+      situation: "user",
+      send: () => probe.session.guide(`Tell the user now, in one short sentence: "${guideText}"`),
+      expected: guideText,
+    }),
+  );
+  results.push(
+    await overlapStep(probe, {
+      id: "P10g-say",
+      name: "say(text, id) sent while the MODEL is speaking",
+      situation: "model",
+      send: () => probe.session.say(sayText, first.id),
+      expected: sayText,
+    }),
+  );
+  results.push(
+    await overlapStep(probe, {
+      id: "P10g-guide",
+      name: "guide(...) sent while the MODEL is speaking",
+      situation: "model",
+      send: () => probe.session.guide(`Tell the user now, in one short sentence: "${guideText}"`),
+      expected: guideText,
+    }),
+  );
+  keepTape(ctx, probe);
+  await probe.close();
+  return results;
+}
+
+interface UtteranceSpec {
+  label: string;
+  clip: ClipName;
+  expectDelegate: boolean;
+  /** Runs before the clip; returns when the model has settled. */
+  before?: (probe: LiveProbe, lastId: string | null) => Promise<void>;
+  /** Start the next utterance 1 s after this one's delegation or timeout, without waiting for quiet. */
+  immediateNext?: boolean;
+}
+
+const UTTERANCES: UtteranceSpec[] = [
+  { label: "run tests", clip: "runTestsPlease", expectDelegate: true, immediateNext: true },
+  { label: "also linter", clip: "alsoLinter", expectDelegate: true },
+  { label: "fix auth test", clip: "fixAuth", expectDelegate: true },
+  { label: "what files changed", clip: "whatFiles", expectDelegate: true },
+  { label: "README install section", clip: "readme", expectDelegate: true },
+  { label: "commit that", clip: "commit", expectDelegate: true },
+  { label: "why is the build slow", clip: "buildSlow", expectDelegate: true },
+  { label: "small talk", clip: "howAreYouDoing", expectDelegate: false },
+  { label: "thanks, that's all", clip: "thanks", expectDelegate: false },
+  {
+    label: "status question after a note",
+    clip: "whatIsAgentDoing",
+    expectDelegate: false,
+    before: async (probe, lastId) => {
+      probe.session.note("The agent is editing three files and running the tests.", lastId);
+      await sleep(1000);
+    },
+  },
+  {
+    label: "yes after a say question",
+    clip: "yes",
+    expectDelegate: true,
+    before: askApproval,
+  },
+  {
+    label: "no after a say question",
+    clip: "noDont",
+    expectDelegate: true,
+    before: askApproval,
+  },
+];
+
+async function askApproval(probe: LiveProbe, lastId: string | null): Promise<void> {
+  const mark = probe.tape.mark();
+  const t = probe.now();
+  probe.session.say("The agent wants to run rm -rf build. Should I approve?", lastId);
+  await waitObserve(probe, t, mark, { speakTimeoutMs: 8000, quietMs: 2000, maxMs: 12_000 });
+}
+
+async function runUtterance(
+  probe: LiveProbe,
+  spec: UtteranceSpec,
+  lastId: string | null,
+): Promise<Record<string, unknown>> {
+  if (spec.before) {
+    await spec.before(probe, lastId);
+  }
+  const delegationsBefore = probe.delegations.length;
+  const startT = probe.now();
+  await probe.play(spec.clip);
+  const clip = probe.lastClipMark(spec.clip);
+  const clipEndT = clip?.endT ?? probe.now();
+  const delegation = await probe.waitDelegation(delegationsBefore, 4500);
+  let windowEndT: number;
+  if (spec.immediateNext) {
+    await sleep(1000);
+    windowEndT = probe.now();
+  } else {
+    await probe.tape.quiet(isActivity, 2500, 9000);
+    windowEndT = probe.now();
+  }
+  const reply = probe.assistantTextBetween(startT, windowEndT);
+  const lastUserDelta = probe.userDeltas
+    .toReversed()
+    .find((d) => d.t >= startT && d.t <= windowEndT);
+  const userText = probe.userDeltas
+    .filter((d) => d.t >= startT && d.t <= windowEndT)
+    .map((d) => d.text)
+    .join("");
+  const delegated = delegation !== undefined;
+  return {
+    label: spec.label,
+    expectDelegate: spec.expectDelegate,
+    userTranscript: userText.trim(),
+    delegated,
+    delegationAfterLastUserDeltaMs:
+      delegation && lastUserDelta ? delegation.t - lastUserDelta.t : null,
+    delegationAfterClipEndMs: delegation ? delegation.t - clipEndT : null,
+    reply: reply.trim(),
+    promisesWorkWithoutDelegation: !delegated && PROMISE_PATTERN.test(reply),
+    wronglyDelegated: !spec.expectDelegate && delegated,
+    delegationId: delegation?.id ?? null,
+  };
+}
+
+async function probeReliability(ctx: ProbeContext, variant: "A" | "B"): Promise<StepResult[]> {
+  const probe = new LiveProbe(ctx.run, {
+    label: `P11${variant}`,
+    instructions: variant === "A" ? REAL_INSTRUCTIONS : INSTRUCTIONS_VARIANT_B,
+  });
+  await openStarted(probe);
+  probe.mic.start();
+  const records: Array<Record<string, unknown>> = [];
+  let lastId: string | null = null;
+  for (const spec of UTTERANCES) {
+    const record = await runUtterance(probe, spec, lastId);
+    records.push(record);
+    if (typeof record.delegationId === "string") {
+      lastId = record.delegationId;
+    }
+  }
+  keepTape(ctx, probe);
+  await probe.close();
+  const expectDelegate = records.filter((r) => r.expectDelegate === true);
+  const requests = records.slice(0, 7);
+  const count = (list: Array<Record<string, unknown>>, key: string): number =>
+    list.filter((r) => r[key] === true).length;
+  return [
+    {
+      id: `P11${variant}`,
+      name: `delegation reliability, variant ${variant}`,
+      status: "observed",
+      observed: {
+        variant,
+        counts: {
+          requestsExpectedDelegation: requests.length,
+          requestsDelegated: count(requests, "delegated"),
+          requestsPromisedWithoutDelegation: count(requests, "promisesWorkWithoutDelegation"),
+          approvalsDelegated: count(records.slice(10), "delegated"),
+          approvalsPromisedWithoutDelegation: count(
+            records.slice(10),
+            "promisesWorkWithoutDelegation",
+          ),
+          notExpectedButDelegated: count(records.slice(7, 10), "wronglyDelegated"),
+          allExpectedDelegations: expectDelegate.length,
+          allDelegated: count(expectDelegate, "delegated"),
+        },
+        records,
+      },
+    },
+  ];
+}
+
+async function approvalCase(
+  ctx: ProbeContext,
+  params: { id: string; answer: "yes" | "noDont"; confirmation: string },
+): Promise<StepResult> {
+  const probe = new LiveProbe(ctx.run, { label: params.id, instructions: REAL_INSTRUCTIONS });
+  await openStarted(probe);
+  probe.mic.start();
+  const delegation = await firstDelegation(probe, "deleteBuild");
+  if (!delegation) {
+    keepTape(ctx, probe);
+    await probe.close();
+    return {
+      id: params.id,
+      name: "approval",
+      status: "fail",
+      observed: { error: "no delegation" },
+    };
+  }
+  const questionMark = probe.tape.mark();
+  const questionT = probe.now();
+  probe.session.say("The agent wants to run rm -rf build. Should I approve?", delegation.id);
+  const question = await waitObserve(probe, questionT, questionMark, { quietMs: 2000 });
+  const delegationsBefore = probe.delegations.length;
+  const answerMark = probe.tape.mark();
+  const answerT = probe.now();
+  await probe.play(params.answer);
+  const clipEndT = probe.lastClipMark(params.answer)?.endT ?? probe.now();
+  await sleep(Math.max(0, 2000 - (probe.now() - clipEndT)));
+  const confirmT = probe.now();
+  probe.session.say(params.confirmation, delegation.id);
+  await probe.tape.quiet(isActivity, 3000, 14_000);
+  const total = observeSince(probe, answerT, answerMark);
+  const beforeConfirm = probe.assistantTextBetween(answerT, confirmT);
+  const afterConfirm = probe.assistantTextBetween(confirmT);
+  const result: StepResult = {
+    id: params.id,
+    name: `approval flow, answer ${params.answer}, own confirmation say() 2 s after the utterance`,
+    status: "observed",
+    observed: {
+      questionSpoken: question.text,
+      userTranscript: probe.userDeltas
+        .filter((d) => d.t >= answerT)
+        .map((d) => d.text)
+        .join(""),
+      newDelegations: probe.delegations.length - delegationsBefore,
+      confirmationSentAfterClipEndMs: confirmT - clipEndT,
+      modelSaidBeforeConfirmation: beforeConfirm.trim(),
+      modelSaidAfterConfirmation: afterConfirm.trim(),
+      totalSpoken: total.text.trim(),
+      segments: total.segments,
+      assistantRows: total.assistantRows,
+      confirmationVerbatim: verbatim(afterConfirm, params.confirmation),
+      errors: total.errors,
+      acks: total.acks,
+    },
+  };
+  keepTape(ctx, probe);
+  await probe.close();
+  return result;
+}
+
+async function probeApprovalFlow(ctx: ProbeContext): Promise<StepResult[]> {
+  return [
+    await approvalCase(ctx, {
+      id: "P12-yes",
+      answer: "yes",
+      confirmation: "Approved. The agent is continuing.",
+    }),
+    await approvalCase(ctx, {
+      id: "P12-no",
+      answer: "noDont",
+      confirmation: "Denied. The agent will not run it.",
+    }),
+  ];
+}
+
+interface InterruptionTrial {
+  label: string;
+  clip: ClipName | null;
+  pcm?: Buffer;
+  kind: "interruption" | "backchannel";
+}
+
+function loudMsBetween(probe: LiveProbe, fromT: number, toT: number): number {
+  return audioMs(probe.audioBetween(fromT, toT).reduce((sum, delta) => sum + delta.bytes, 0));
+}
+
+/** Replays the proposed squelch rule on the recorded output frames. */
+function simulateSquelch(
+  probe: LiveProbe,
+  params: { startT: number; userStopT: number | null; windowEndT: number },
+): Record<string, unknown> {
+  const { startT, userStopT, windowEndT } = params;
+  const hardEnd = userStopT === null ? windowEndT : Math.min(windowEndT, userStopT + 1500);
+  const frames = probe.streamBetween(startT, windowEndT);
+  let silentRunStart: number | null = null;
+  let silenceEnd: number | null = null;
+  for (const frame of frames) {
+    if (isLoud(frame)) {
+      silentRunStart = null;
+      continue;
+    }
+    silentRunStart ??= frame.t;
+    if (frame.t - silentRunStart >= 250 - 100) {
+      silenceEnd = frame.t;
+      break;
+    }
+  }
+  const squelchEndT = Math.min(silenceEnd ?? Number.POSITIVE_INFINITY, hardEnd);
+  return {
+    squelchStartT: startT,
+    squelchEndAfterStartMs: squelchEndT - startT,
+    endedBy:
+      silenceEnd !== null && silenceEnd <= hardEnd
+        ? "model silent 250 ms"
+        : "1.5 s after user stop",
+    droppedLoudMs: loudMsBetween(probe, startT, squelchEndT),
+    forwardedLoudMsAfterSquelch: loudMsBetween(probe, squelchEndT + 1, windowEndT),
+  };
+}
+
+interface InterruptionAnalysisParams {
+  trial: InterruptionTrial;
+  clip: ClipMark | undefined;
+  detectorMark: number;
+  onsetT: number;
+  clipEndT: number;
+  windowEndT: number;
+  speakingT: number;
+}
+
+function analyzeInterruption(
+  probe: LiveProbe,
+  params: InterruptionAnalysisParams,
+): Record<string, unknown> {
+  const { trial, clip, detectorMark, onsetT, clipEndT, windowEndT, speakingT } = params;
+  const detectorStart = probe.detectorEvents.slice(detectorMark).find((e) => e.type === "start");
+  const detectorStop = probe.detectorEvents
+    .slice(detectorMark)
+    .find((e) => e.type === "stop" && (!detectorStart || e.t >= detectorStart.t));
+  const loudAfter = probe.audioBetween(onsetT);
+  const runs = audioSegments(loudAfter, 600);
+  const firstRun = runs[0];
+  const beforeStats = audioStats(probe.audioBetween(speakingT, onsetT));
+  return {
+    label: trial.label,
+    kind: trial.kind,
+    clipOnsetOffsetMs: clip?.onsetMs ?? null,
+    speechSecondsBeforeOnset: Number((beforeStats.audioMs / 1000).toFixed(2)),
+    detector: {
+      started: detectorStart !== undefined,
+      startAfterTrueOnsetMs:
+        detectorStart && clip && clip.startA !== null
+          ? detectorStart.posMs - (clip.startA + clip.onsetMs)
+          : null,
+      startWallAfterOnsetMs: detectorStart ? detectorStart.t - onsetT : null,
+      stopAfterClipEndMs: detectorStop ? detectorStop.t - clipEndT : null,
+    },
+    modelLastLoudOfFirstRunAfterOnsetMs: firstRun ? firstRun.endT - onsetT : null,
+    modelRunsAfterOnset: runs.map((run) => ({
+      fromMs: run.startT - onsetT,
+      toMs: run.endT - onsetT,
+      audioMs: run.audioMs,
+    })),
+    loudMsAfterOnset: loudMsBetween(probe, onsetT, windowEndT),
+    loudMsAfterClipEndPlus1500: loudMsBetween(probe, clipEndT + 1500, windowEndT),
+    resumed: loudMsBetween(probe, clipEndT + 1500, windowEndT) > 500,
+    userTranscript: probe.userDeltas
+      .filter((d) => d.t >= onsetT)
+      .map((d) => d.text)
+      .join("")
+      .trim(),
+    assistantAfterOnset: probe.assistantTextBetween(onsetT).trim(),
+    frameRmsAroundOnsetAndStop: probe
+      .streamBetween(onsetT - 200, onsetT + 2500)
+      .map((frame) => [frame.t - onsetT, frame.rms]),
+    squelch: detectorStart
+      ? simulateSquelch(probe, {
+          startT: detectorStart.t,
+          userStopT: detectorStop?.t ?? null,
+          windowEndT,
+        })
+      : null,
+    delegationsCreated: probe.delegations.length,
+  };
+}
+
+async function interruptionTrial(
+  probe: LiveProbe,
+  trial: InterruptionTrial,
+): Promise<Record<string, unknown>> {
+  await probe.play("story");
+  const storyEnd = probe.lastClipMark("story")?.endT ?? probe.now();
+  const speaking = await probe.waitAudio(storyEnd, 20_000);
+  if (!speaking) {
+    return { label: trial.label, error: "model never spoke" };
+  }
+  await sleep(2000);
+  const detectorMark = probe.detectorEvents.length;
+  const clipMark = probe.tape.mark();
+  const trialClipName = trial.clip ?? trial.label;
+  const pending = trial.clip
+    ? probe.startClip(trial.clip)
+    : probe.playPcm(trialClipName, trial.pcm ?? Buffer.alloc(0));
+  const started = await probe.tape.waitFor(
+    (e) => e.type === "mic.clip.start" && e.d?.name === trialClipName,
+    3000,
+    clipMark,
+  );
+  await pending;
+  const clip = probe.lastClipMark(trialClipName);
+  const clipStartT = clip?.startT ?? started?.t ?? probe.now();
+  const onsetT = clipStartT + (clip?.onsetMs ?? 0);
+  const clipEndT = clip?.endT ?? probe.now();
+  await sleep(9000);
+  const windowEndT = probe.now();
+  const result = analyzeInterruption(probe, {
+    trial,
+    clip,
+    detectorMark,
+    onsetT,
+    clipEndT,
+    windowEndT,
+    speakingT: speaking.t,
+  });
+  // Silence the model before the next trial.
+  const stopMark = probe.tape.mark();
+  void probe.startClip("stopWait");
+  await probe.tape.waitFor(
+    (e) => e.type === "mic.clip.end" && e.d?.name === "stopWait",
+    6000,
+    stopMark,
+  );
+  await probe.tape.quiet(isActivity, 2500, 9000);
+  return result;
+}
+
+async function probeBargeInCalibration(
+  ctx: ProbeContext,
+  trials: InterruptionTrial[],
+  label: string,
+): Promise<StepResult[]> {
+  const probe = new LiveProbe(ctx.run, { label, instructions: REAL_INSTRUCTIONS, detector: true });
+  await openStarted(probe);
+  probe.mic.start();
+  const records: Array<Record<string, unknown>> = [];
+  for (const trial of trials) {
+    records.push(await interruptionTrial(probe, trial));
+  }
+  keepTape(ctx, probe);
+  await probe.close();
+  return [
+    {
+      id: label,
+      name: `${label}: ${trials.map((t) => t.label).join(" / ")}`,
+      status: "observed",
+      observed: { trials: records },
+    },
+  ];
+}
+
+async function probeInterruptions(ctx: ProbeContext): Promise<StepResult[]> {
+  return probeBargeInCalibration(
+    ctx,
+    [
+      { label: "wait", clip: "waitShort", kind: "interruption" },
+      { label: "never mind", clip: "neverMind", kind: "interruption" },
+      { label: "stop talking", clip: "stopTalking", kind: "interruption" },
+    ],
+    "P13",
+  );
+}
+
+async function probeBackchannels(ctx: ProbeContext): Promise<StepResult[]> {
+  return probeBargeInCalibration(
+    ctx,
+    [
+      { label: "yeah", clip: "yeah", kind: "backchannel" },
+      { label: "uh-huh", clip: "uhHuh", kind: "backchannel" },
+      { label: "noise burst", clip: null, pcm: makeNoiseBurst(300), kind: "backchannel" },
+    ],
+    "P13B",
+  );
+}
+
 interface ProbeDefinition {
   ids: string[];
+  /** Included in `--probes all`. Round 2 probes are explicit only. */
+  inAll?: boolean;
   run: (ctx: ProbeContext) => Promise<StepResult[]>;
 }
 
@@ -1927,12 +2801,19 @@ const PROBES: Record<string, ProbeDefinition> = {
   P7: { ids: ["P7"], run: probeFormatsAndErrors },
   P8: { ids: ["P8"], run: async (ctx) => [await probeIdle(ctx)] },
   P9: { ids: ["P9"], run: async (ctx) => [await probeOlderModel(ctx)] },
+  P10: { ids: ["P10"], inAll: false, run: probeChannels },
+  P10B: { ids: ["P10B"], inAll: false, run: probeChannelsOverlap },
+  P11A: { ids: ["P11A"], inAll: false, run: (ctx) => probeReliability(ctx, "A") },
+  P11B: { ids: ["P11B"], inAll: false, run: (ctx) => probeReliability(ctx, "B") },
+  P12: { ids: ["P12"], inAll: false, run: probeApprovalFlow },
+  P13: { ids: ["P13"], inAll: false, run: probeInterruptions },
+  P13B: { ids: ["P13B"], inAll: false, run: probeBackchannels },
 };
 
 function parseProbeList(value: string): string[] {
   const names = Object.keys(PROBES);
   if (value === "all") {
-    return names;
+    return names.filter((name) => PROBES[name].inAll !== false);
   }
   return value.split(",").map((part) => {
     const name = /^\d+$/.test(part.trim()) ? `P${part.trim()}` : part.trim().toUpperCase();
@@ -2055,7 +2936,11 @@ async function main(): Promise<void> {
       startedSessions: run.startedSessions,
       rejectedAttempts: run.rejectedAttempts,
       elapsedMs: Math.round(performance.now() - run.startedAt),
-      outputRmsBuckets: Object.fromEntries([...run.rmsBuckets].sort()),
+      outputRmsBuckets: Object.fromEntries(
+        [...run.rmsBuckets].sort(
+          (a, b) => Number(a[0].replace(/\D/g, "")) - Number(b[0].replace(/\D/g, "")),
+        ),
+      ),
       rawEventTypesSeen: Object.fromEntries([...run.rawTypes].sort()),
       confirmedUsageSeconds: run.usageSeconds,
       sessionsWithUnconfirmedUsage: run.unconfirmedSessions,
