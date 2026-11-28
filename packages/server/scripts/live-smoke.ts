@@ -32,6 +32,8 @@ const AUDIO_DELTA = "session.output_audio.delta";
 const USER_DELTA = "session.input_transcript.delta";
 const ASSISTANT_DELTA = "session.output_transcript.delta";
 const DELEGATION_CREATED = "session.delegation.created";
+// Output frames below this RMS count as silence. Provisional: recalibrate from the logged rms values.
+const LOUD_RMS = 120;
 const MERGED_TYPES: ReadonlySet<string> = new Set([AUDIO_DELTA, USER_DELTA, ASSISTANT_DELTA]);
 
 const CLIPS = {
@@ -108,6 +110,8 @@ interface TranscriptDelta extends Timed {
 interface AudioDelta {
   t: number;
   bytes: number;
+  /** Root mean square of the 16-bit samples; the output stream is continuous, silence included. */
+  rms: number;
 }
 
 interface DelegationRecord extends Timed {
@@ -198,6 +202,7 @@ interface RunState {
   startedSessions: number;
   rejectedAttempts: number;
   rawTypes: Map<string, number>;
+  rmsBuckets: Map<string, number>;
   ttsChars: number;
   usageSeconds: number;
   unconfirmedSessions: number;
@@ -214,6 +219,40 @@ function abortRun(run: RunState, reason: string, exitCode: number): never {
     probe.terminate();
   }
   process.exit(exitCode);
+}
+
+function rmsOf(pcm: Buffer): number {
+  const count = pcm.length >> 1;
+  if (count === 0) {
+    return 0;
+  }
+  let sum = 0;
+  for (let index = 0; index < count; index += 1) {
+    const sample = pcm.readInt16LE(index * 2);
+    sum += sample * sample;
+  }
+  return Math.round(Math.sqrt(sum / count));
+}
+
+function rmsBucket(rms: number): string {
+  for (const edge of [1, 10, 50, 120, 300, 1000, 3000]) {
+    if (rms < edge) {
+      return `<${edge}`;
+    }
+  }
+  return ">=3000";
+}
+
+/** Inbound events that mean the model or the user is doing something (not silence frames or usage ticks). */
+function isActivity(entry: TapeEntry): boolean {
+  if (entry.k !== "in" || entry.type === "session.usage.updated") {
+    return false;
+  }
+  return entry.type !== AUDIO_DELTA || Number(entry.d?.rms ?? 0) >= LOUD_RMS;
+}
+
+function isLoud(delta: AudioDelta): boolean {
+  return delta.rms >= LOUD_RMS;
 }
 
 function describeIdShape(id: string): string {
@@ -353,6 +392,7 @@ class Tape {
         .map((entry) => entry.d?.delta)
         .filter((text): text is string => typeof text === "string");
       const bytes = entries.reduce((sum, entry) => sum + Number(entry.d?.bytes ?? 0), 0);
+      const maxRms = Math.max(...entries.map((entry) => Number(entry.d?.rms ?? 0)));
       out.push({
         t: first.t,
         ...(first.a === null ? {} : { a: first.a }),
@@ -361,7 +401,7 @@ class Tape {
         n: entries.length,
         ...(entries.length > 1 ? { tLast: last.t } : {}),
         ...(texts.length > 0 ? { text: texts.join("").slice(0, 400) } : {}),
-        ...(bytes > 0 ? { bytes } : {}),
+        ...(bytes > 0 ? { bytes, maxRms } : {}),
       });
       run = null;
     };
@@ -573,9 +613,12 @@ class LiveProbe {
     this.run.rawTypes.set(type, (this.run.rawTypes.get(type) ?? 0) + 1);
     if (type === AUDIO_DELTA) {
       const delta = typeof payload.delta === "string" ? payload.delta : "";
-      const bytes = Buffer.byteLength(delta, "base64");
-      this.audioDeltas.push({ t, bytes });
-      this.tape.push({ t, a, k: "in", type, d: { bytes } });
+      const samples = Buffer.from(delta, "base64");
+      const bytes = samples.length;
+      const rms = rmsOf(samples);
+      this.run.rmsBuckets.set(rmsBucket(rms), (this.run.rmsBuckets.get(rmsBucket(rms)) ?? 0) + 1);
+      this.audioDeltas.push({ t, bytes, rms });
+      this.tape.push({ t, a, k: "in", type, d: { bytes, rms } });
       return;
     }
     const { type: _omit, ...rest } = payload;
@@ -755,7 +798,13 @@ class LiveProbe {
       .join("");
   }
 
+  /** Non-silent output frames only. */
   audioBetween(fromT: number, toT = Number.POSITIVE_INFINITY): AudioDelta[] {
+    return this.streamBetween(fromT, toT).filter(isLoud);
+  }
+
+  /** Every output frame, silence included. */
+  streamBetween(fromT: number, toT = Number.POSITIVE_INFINITY): AudioDelta[] {
     return this.audioDeltas.filter((delta) => delta.t >= fromT && delta.t <= toT);
   }
 
@@ -778,9 +827,13 @@ class LiveProbe {
     return (async () => {
       const deadline = performance.now() + timeoutMs;
       while (performance.now() < deadline) {
-        const found = this.audioDeltas.find((delta) => delta.t >= fromT);
+        const found = this.audioDeltas.find((delta) => delta.t >= fromT && isLoud(delta));
         if (found) {
           return found;
+        }
+        const text = this.assistantDeltas.find((delta) => delta.t >= fromT);
+        if (text) {
+          return { t: text.t, bytes: 0, rms: 0 };
         }
         await sleep(20);
       }
@@ -884,6 +937,14 @@ function audioSegments(deltas: readonly AudioDelta[], gapMs: number): AudioSegme
   return segments;
 }
 
+function densityText(kind: "prose" | "dense", chars: number): string {
+  const unit =
+    kind === "prose"
+      ? "The agent is reading the configuration files and checking the test results. "
+      : "src/app/a9f3c/b71e2d.ts:0x3fa91c2e;id=7c9e41ab-55d0-4b8e;";
+  return unit.repeat(Math.ceil(chars / unit.length)).slice(0, chars);
+}
+
 function transcriptRows(deltas: readonly TranscriptDelta[]): Array<Record<string, unknown>> {
   return deltas.map((delta) => ({
     t: delta.t,
@@ -905,7 +966,7 @@ function ackRows(probe: LiveProbe, from = 0): Array<Record<string, unknown>> {
 }
 
 function audioSummaryRows(deltas: readonly AudioDelta[], originT: number, limit = 400) {
-  return deltas.slice(0, limit).map((delta) => [delta.t - originT, delta.bytes]);
+  return deltas.slice(0, limit).map((delta) => [delta.t - originT, delta.bytes, delta.rms]);
 }
 
 // --- Probes ------------------------------------------------------------------------------------
@@ -915,11 +976,11 @@ interface ProbeContext {
   /** Shared by P1, P2 and P3 within one run. */
   main: () => Promise<LiveProbe>;
   closeAll: () => Promise<void>;
-  tapes: Array<{ label: string; tape: unknown[] }>;
+  tapes: Array<{ label: string; tape: Tape }>;
 }
 
 function keepTape(ctx: ProbeContext, probe: LiveProbe): void {
-  ctx.tapes.push({ label: probe.options.label, tape: probe.tape.compact() });
+  ctx.tapes.push({ label: probe.options.label, tape: probe.tape });
 }
 
 async function openStarted(probe: LiveProbe): Promise<void> {
@@ -957,8 +1018,9 @@ async function p2Hello(ctx: ProbeContext): Promise<StepResult> {
   const clip = probe.clipMark("hello");
   const speechEndT = clip?.endT ?? probe.now();
   await probe.waitAudio(speechEndT, 12_000);
-  await probe.tape.quiet((e) => e.k === "in", 2500, 15_000);
-  const out = probe.audioBetween(audioFrom);
+  await probe.tape.quiet(isActivity, 2500, 15_000);
+  const stream = probe.streamBetween(audioFrom);
+  const out = stream.filter(isLoud);
   const stats = audioStats(out);
   const firstAudioT = stats.firstT;
   const userRows = transcriptRows(probe.userDeltas.filter((d) => d.t >= audioFrom));
@@ -977,11 +1039,13 @@ async function p2Hello(ctx: ProbeContext): Promise<StepResult> {
       deltas: transcriptRows(probe.assistantDeltas.filter((d) => d.t >= audioFrom)),
     },
     audio: {
-      stats,
-      firstDeltaLatencyAfterSpeechEndMs: firstAudioT === null ? null : firstAudioT - speechEndT,
-      firstDeltaLatencyAfterSpeechStartMs:
+      streamStats: audioStats(stream),
+      speechStats: stats,
+      firstSpeechDeltaLatencyAfterSpeechEndMs:
+        firstAudioT === null ? null : firstAudioT - speechEndT,
+      firstSpeechDeltaLatencyAfterSpeechStartMs:
         firstAudioT === null || !clip ? null : firstAudioT - clip.startT,
-      deltas: audioSummaryRows(out, firstAudioT ?? audioFrom),
+      deltas: audioSummaryRows(stream, audioFrom, 250),
     },
     delegationsCreated: probe.delegations.length,
     errors: errorRows(probe, mark),
@@ -1007,10 +1071,11 @@ async function p2Greeting(ctx: ProbeContext): Promise<StepResult> {
   await openStarted(probe);
   probe.mic.start();
   const first = await probe.waitAudio(0, 10_000);
-  await probe.tape.quiet((e) => e.k === "in", 2000, 10_000);
+  await probe.tape.quiet(isActivity, 2000, 10_000);
   const stats = audioStats(probe.audioDeltas);
   const observed = {
     speaksFirst: first !== undefined,
+    speechStats: audioStats(probe.audioDeltas.filter(isLoud)),
     firstAudioAtMs: first?.t ?? null,
     text: probe.assistantTextBetween(0),
     audio: stats,
@@ -1035,7 +1100,7 @@ async function p3Delegation(ctx: ProbeContext): Promise<StepResult> {
   const clip = probe.clipMark("runTests");
   const speechEndT = clip?.endT ?? probe.now();
   const delegation = await probe.waitDelegation(delegationsBefore, 15_000);
-  await probe.tape.quiet((e) => e.k === "in", 3000, 12_000);
+  await probe.tape.quiet(isActivity, 3000, 12_000);
   const userRows = transcriptRows(probe.userDeltas.filter((d) => d.t >= fromT));
   const finalText = probe.userDeltas
     .filter((d) => d.t >= fromT)
@@ -1098,7 +1163,7 @@ async function probeUpdates(ctx: ProbeContext): Promise<StepResult[]> {
 
   await probe.play("runTests");
   const delegation = await probe.waitDelegation(0, 15_000);
-  await probe.tape.quiet((e) => e.k === "in", 3000, 12_000);
+  await probe.tape.quiet(isActivity, 3000, 12_000);
   if (!delegation) {
     keepTape(ctx, probe);
     await probe.close();
@@ -1114,7 +1179,7 @@ async function probeUpdates(ctx: ProbeContext): Promise<StepResult[]> {
   const sayT = probe.now();
   probe.session.say("Agent finished: all 42 tests passed.", id);
   await probe.waitAudio(sayT, 10_000);
-  await probe.tape.quiet((e) => e.k === "in", 2500, 12_000);
+  await probe.tape.quiet(isActivity, 2500, 12_000);
   const sayAudio = probe.audioBetween(sayT);
   const sayText = probe.assistantTextBetween(sayT);
   results.push({
@@ -1143,7 +1208,7 @@ async function probeUpdates(ctx: ProbeContext): Promise<StepResult[]> {
   results.push({
     id: "P4b",
     name: "note(): silent for 3 s, ack",
-    status: noteAudio.length === 0 ? "pass" : "fail",
+    status: noteAudio.length === 0 && probe.assistantTextBetween(noteT) === "" ? "pass" : "fail",
     observed: {
       audioDeltasInThreeSeconds: noteAudio.length,
       assistantTextInThreeSeconds: probe.assistantTextBetween(noteT),
@@ -1159,7 +1224,7 @@ async function probeUpdates(ctx: ProbeContext): Promise<StepResult[]> {
   await probe.play("whatIsAgentDoing");
   const questionEnd = probe.clipMark("whatIsAgentDoing")?.endT ?? probe.now();
   await probe.waitAudio(questionEnd, 12_000);
-  await probe.tape.quiet((e) => e.k === "in", 2500, 12_000);
+  await probe.tape.quiet(isActivity, 2500, 12_000);
   const answerText = probe.assistantTextBetween(questionEnd);
   results.push({
     id: "P4c",
@@ -1181,13 +1246,13 @@ async function probeUpdates(ctx: ProbeContext): Promise<StepResult[]> {
   const guideMark = probe.tape.mark();
   const guideT = probe.now();
   probe.session.guide("From now on answer in at most four words.");
-  await probe.tape.quiet((e) => e.k === "in", 2500, 6000);
+  await probe.tape.quiet(isActivity, 2500, 6000);
   const guideSpokeOnItsOwn = probe.audioBetween(guideT).length > 0;
   const afterGuideT = probe.now();
   await probe.play("howAreYou");
   const howEnd = probe.clipMark("howAreYou")?.endT ?? probe.now();
   await probe.waitAudio(howEnd, 12_000);
-  await probe.tape.quiet((e) => e.k === "in", 2500, 12_000);
+  await probe.tape.quiet(isActivity, 2500, 12_000);
   const guidedText = probe.assistantTextBetween(howEnd);
   results.push({
     id: "P4d",
@@ -1208,7 +1273,7 @@ async function probeUpdates(ctx: ProbeContext): Promise<StepResult[]> {
   const nullT = probe.now();
   probe.session.say("General update: the build server is back online.", null);
   await probe.waitAudio(nullT, 8000);
-  await probe.tape.quiet((e) => e.k === "in", 2000, 8000);
+  await probe.tape.quiet(isActivity, 2000, 8000);
   results.push({
     id: "P4e",
     name: "say() with delegationId null",
@@ -1240,6 +1305,8 @@ async function probeUpdates(ctx: ProbeContext): Promise<StepResult[]> {
       vendorErrors: probe.vendorEvents.filter((e) => e.event.type === "error").map((e) => e.event),
     },
   });
+
+  results.push(...(await budgetSteps(probe, id)));
 
   // g. over-long say, sent through the probe-only escape hatch
   const longMark = probe.tape.mark();
@@ -1283,7 +1350,7 @@ async function probeUpdates(ctx: ProbeContext): Promise<StepResult[]> {
   quiet.mic.start();
   await quiet.play("runTests");
   const suppressedDelegation = await quiet.waitDelegation(0, 15_000);
-  await quiet.tape.quiet((e) => e.k === "in", 4000, 10_000);
+  await quiet.tape.quiet(isActivity, 4000, 10_000);
   results.push({
     id: "P4h",
     name: "acknowledgement_delay_ms 800 + immediate empty note suppresses the acknowledgement",
@@ -1294,6 +1361,10 @@ async function probeUpdates(ctx: ProbeContext): Promise<StepResult[]> {
         suppressedDelegation === undefined
           ? null
           : quiet.audioBetween(suppressedDelegation.t).length > 0,
+      firstSpeechAfterDelegationMs:
+        suppressedDelegation === undefined
+          ? null
+          : (quiet.audioBetween(suppressedDelegation.t)[0]?.t ?? NaN) - suppressedDelegation.t,
       textAfterDelegation:
         suppressedDelegation === undefined
           ? null
@@ -1305,6 +1376,139 @@ async function probeUpdates(ctx: ProbeContext): Promise<StepResult[]> {
   });
   keepTape(ctx, quiet);
   await quiet.close();
+
+  results.push(await suppressionStep(ctx, SUPPRESSION_NOTE_VARIANT));
+  return results;
+}
+
+async function budgetSteps(probe: LiveProbe, id: string): Promise<StepResult[]> {
+  const results: StepResult[] = [];
+  for (const [stepId, label, content] of [
+    ["P4f2", "1,800 chars of prose", densityText("prose", 1800)],
+    ["P4f3", "1,800 chars of dense identifiers", densityText("dense", 1800)],
+  ] as const) {
+    const budgetMark = probe.tape.mark();
+    probe.session.note(content, id);
+    await probe.tape.waitFor(
+      (e) => e.k === "in" && (e.type === "error" || e.type.endsWith(".appended")),
+      5000,
+      budgetMark,
+    );
+    results.push({
+      id: stepId,
+      name: `note() with ${label} (production path)`,
+      status: "observed",
+      observed: {
+        sentChars: content.length,
+        accepted: ackRows(probe, budgetMark).length > 0,
+        errors: errorRows(probe, budgetMark),
+      },
+    });
+  }
+  return results;
+}
+
+interface SuppressionVariant {
+  id: string;
+  name: string;
+  silentPrompt: boolean;
+  acknowledgementDelayMs?: number;
+  note: string | null;
+}
+
+const SILENT_WHILE_DELEGATING =
+  "\nWhen you delegate to the backend, say nothing at all until a result arrives.";
+
+async function suppressionStep(
+  ctx: ProbeContext,
+  variant: SuppressionVariant,
+): Promise<StepResult> {
+  const probe = new LiveProbe(ctx.run, {
+    label: variant.id,
+    instructions: variant.silentPrompt ? INSTRUCTIONS + SILENT_WHILE_DELEGATING : INSTRUCTIONS,
+    ...(variant.acknowledgementDelayMs === undefined
+      ? {}
+      : { acknowledgementDelayMs: variant.acknowledgementDelayMs }),
+  });
+  await openStarted(probe);
+  const { note } = variant;
+  if (note !== null) {
+    probe.session.onEvent((event) => {
+      if (event.type === "delegationRequested") {
+        probe.session.note(note, event.id);
+      }
+    });
+  }
+  probe.mic.start();
+  await probe.play("runTests");
+  const delegation = await probe.waitDelegation(0, 15_000);
+  await probe.tape.quiet(isActivity, 4000, 10_000);
+  const spoken = delegation === undefined ? [] : probe.audioBetween(delegation.t);
+  const result: StepResult = {
+    id: variant.id,
+    name: variant.name,
+    status: "observed",
+    observed: {
+      delegationCreated: delegation !== undefined,
+      spokenAfterDelegation: spoken.length > 0,
+      firstSpeechAfterDelegationMs:
+        delegation === undefined || spoken.length === 0 ? null : spoken[0].t - delegation.t,
+      textAfterDelegation:
+        delegation === undefined ? null : probe.assistantTextBetween(delegation.t),
+      acks: ackRows(probe),
+      errors: errorRows(probe),
+    },
+  };
+  keepTape(ctx, probe);
+  await probe.close();
+  return result;
+}
+
+const SUPPRESSION_NOTE_VARIANT: SuppressionVariant = {
+  id: "P4i",
+  name: "acknowledgement_delay_ms 800 + immediate non-empty note",
+  silentPrompt: false,
+  acknowledgementDelayMs: 800,
+  note: "The agent has been asked and is starting the work.",
+};
+
+async function probeUpdatesExtra(ctx: ProbeContext): Promise<StepResult[]> {
+  const probe = new LiveProbe(ctx.run, { label: "P4X-main" });
+  await openStarted(probe);
+  probe.mic.start();
+  await probe.play("runTests");
+  const delegation = await probe.waitDelegation(0, 15_000);
+  await probe.tape.quiet(isActivity, 3000, 12_000);
+  const results: StepResult[] = [];
+  if (delegation) {
+    results.push(...(await budgetSteps(probe, delegation.id)));
+  } else {
+    results.push({
+      id: "P4X",
+      name: "budget",
+      status: "fail",
+      observed: { error: "no delegation" },
+    });
+  }
+  keepTape(ctx, probe);
+  await probe.close();
+  results.push(
+    await suppressionStep(ctx, {
+      id: "P4j",
+      name: "silent prompt + delay 800 + immediate note",
+      silentPrompt: true,
+      acknowledgementDelayMs: 800,
+      note: "The agent has been asked and is starting the work.",
+    }),
+  );
+  results.push(
+    await suppressionStep(ctx, {
+      id: "P4k",
+      name: "silent prompt + default delay + no note",
+      silentPrompt: true,
+      note: null,
+    }),
+  );
   return results;
 }
 
@@ -1339,10 +1543,11 @@ async function probeBargeIn(ctx: ProbeContext): Promise<StepResult[]> {
     stopMark,
   );
   const speechEndT = probe.clipMark("stopWait")?.endT ?? probe.now();
-  await probe.tape.quiet((e) => e.k === "in" && e.type === AUDIO_DELTA, 3000, 25_000);
+  await probe.tape.quiet(isActivity, 3000, 25_000);
 
-  const before = probe.audioDeltas.filter((d) => d.t < speechStartT);
-  const after = probe.audioDeltas.filter((d) => d.t >= speechStartT);
+  const loudDeltas = probe.audioDeltas.filter(isLoud);
+  const before = loudDeltas.filter((d) => d.t < speechStartT);
+  const after = loudDeltas.filter((d) => d.t >= speechStartT);
   const afterSegments = audioSegments(after, 600);
   const firstRun = afterSegments[0];
   const firstUserDelta = probe.userDeltas.find((d) => d.t >= speechStartT);
@@ -1382,7 +1587,11 @@ async function probeBargeIn(ctx: ProbeContext): Promise<StepResult[]> {
         .map((d) => d.text)
         .join(""),
       assistantTextAfterSpeechStart: probe.assistantTextBetween(speechStartT),
-      deltasAfterSpeechStart_msAfterStart_bytes: audioSummaryRows(after, speechStartT, 300),
+      framesAfterSpeechStart_msAfterStart_bytes_rms: audioSummaryRows(
+        probe.streamBetween(speechStartT),
+        speechStartT,
+        300,
+      ),
       delegationsCreated: probe.delegations.length,
       errors: errorRows(probe),
     },
@@ -1412,9 +1621,10 @@ async function probeBargeIn(ctx: ProbeContext): Promise<StepResult[]> {
       mmMark,
     );
     const mmEndT = backchannel.clipMark("mmhm")?.endT ?? backchannel.now();
-    await backchannel.tape.quiet((e) => e.k === "in" && e.type === AUDIO_DELTA, 3000, 25_000);
-    const beforeMm = backchannel.audioDeltas.filter((d) => d.t < mmStartT);
-    const afterMm = backchannel.audioDeltas.filter((d) => d.t >= mmStartT);
+    await backchannel.tape.quiet(isActivity, 3000, 25_000);
+    const loudMm = backchannel.audioDeltas.filter(isLoud);
+    const beforeMm = loudMm.filter((d) => d.t < mmStartT);
+    const afterMm = loudMm.filter((d) => d.t >= mmStartT);
     const segments = audioSegments(afterMm, 600);
     results.push({
       id: "P5b",
@@ -1462,7 +1672,7 @@ async function probePermission(ctx: ProbeContext): Promise<StepResult[]> {
     probe.mic.start();
     await probe.play("deleteBuild");
     const delegation = await probe.waitDelegation(0, 15_000);
-    await probe.tape.quiet((e) => e.k === "in", 3000, 12_000);
+    await probe.tape.quiet(isActivity, 3000, 12_000);
     if (!delegation) {
       keepTape(ctx, probe);
       await probe.close();
@@ -1476,7 +1686,7 @@ async function probePermission(ctx: ProbeContext): Promise<StepResult[]> {
     const questionT = probe.now();
     probe.session.say("The agent wants to run rm -rf build. Should I approve?", delegation.id);
     await probe.waitAudio(questionT, 10_000);
-    await probe.tape.quiet((e) => e.k === "in", 2500, 12_000);
+    await probe.tape.quiet(isActivity, 2500, 12_000);
     const questionText = probe.assistantTextBetween(questionT);
     const delegationsBefore = probe.delegations.length;
     const answerT = probe.now();
@@ -1484,7 +1694,7 @@ async function probePermission(ctx: ProbeContext): Promise<StepResult[]> {
     const clip = probe.clipMark(answer);
     const speechEndT = clip?.endT ?? probe.now();
     const created = await probe.waitDelegation(delegationsBefore, 8000);
-    await probe.tape.quiet((e) => e.k === "in", 3000, 10_000);
+    await probe.tape.quiet(isActivity, 3000, 10_000);
     const observed = {
       questionSpokenText: questionText,
       answerClip: { startT: clip?.startT ?? null, endT: clip?.endT ?? null },
@@ -1524,7 +1734,7 @@ async function probePermission(ctx: ProbeContext): Promise<StepResult[]> {
   await quick.play("alsoLinter");
   const secondClip = quick.clipMark("alsoLinter");
   await quick.waitDelegation(1, 12_000);
-  await quick.tape.quiet((e) => e.k === "in", 4000, 12_000);
+  await quick.tape.quiet(isActivity, 4000, 12_000);
   results.push({
     id: "P6-quick",
     name: "two quick requests in a row",
@@ -1567,7 +1777,7 @@ async function probeFormatsAndErrors(ctx: ProbeContext): Promise<StepResult[]> {
   await sixteen.play("hello");
   const helloEnd = sixteen.clipMark("hello")?.endT ?? sixteen.now();
   await sixteen.waitAudio(helloEnd, 12_000);
-  await sixteen.tape.quiet((e) => e.k === "in", 2500, 12_000);
+  await sixteen.tape.quiet(isActivity, 2500, 12_000);
   const outBytes = sixteen.audioDeltas.reduce((s, d) => s + d.bytes, 0);
   const lastTranscript = sixteen.assistantDeltas[sixteen.assistantDeltas.length - 1];
   const unknownMark = sixteen.tape.mark();
@@ -1687,7 +1897,7 @@ async function probeOlderModel(ctx: ProbeContext): Promise<StepResult> {
   await probe.play("hello");
   const helloEnd = probe.clipMark("hello")?.endT ?? probe.now();
   await probe.waitAudio(helloEnd, 12_000);
-  await probe.tape.quiet((e) => e.k === "in", 2500, 12_000);
+  await probe.tape.quiet(isActivity, 2500, 12_000);
   const observed = {
     started: probe.rawEntries("session.started")[0]?.d ?? null,
     userTranscript: probe.userText(),
@@ -1711,6 +1921,7 @@ const PROBES: Record<string, ProbeDefinition> = {
   P2: { ids: ["P2"], run: async (ctx) => [await p2Hello(ctx), await p2Greeting(ctx)] },
   P3: { ids: ["P3"], run: async (ctx) => [await p3Delegation(ctx)] },
   P4: { ids: ["P4"], run: probeUpdates },
+  P4X: { ids: ["P4X"], run: probeUpdatesExtra },
   P5: { ids: ["P5"], run: probeBargeIn },
   P6: { ids: ["P6"], run: probePermission },
   P7: { ids: ["P7"], run: probeFormatsAndErrors },
@@ -1782,6 +1993,7 @@ async function main(): Promise<void> {
     startedSessions: 0,
     rejectedAttempts: 0,
     rawTypes: new Map(),
+    rmsBuckets: new Map(),
     ttsChars: 0,
     usageSeconds: 0,
     unconfirmedSessions: 0,
@@ -1830,7 +2042,7 @@ async function main(): Promise<void> {
   }
   await ctx.closeAll();
   for (const entry of ctx.tapes) {
-    emitLine({ tape: entry.label, entries: entry.tape });
+    emitLine({ tape: entry.label, entries: entry.tape.compact() });
   }
 
   clearTimeout(deadline);
@@ -1843,6 +2055,7 @@ async function main(): Promise<void> {
       startedSessions: run.startedSessions,
       rejectedAttempts: run.rejectedAttempts,
       elapsedMs: Math.round(performance.now() - run.startedAt),
+      outputRmsBuckets: Object.fromEntries([...run.rmsBuckets].sort()),
       rawEventTypesSeen: Object.fromEntries([...run.rawTypes].sort()),
       confirmedUsageSeconds: run.usageSeconds,
       sessionsWithUnconfirmedUsage: run.unconfirmedSessions,

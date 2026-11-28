@@ -27,10 +27,15 @@ const DEFAULT_CLOSE_TIMEOUT_MS = 15_000;
 const MAX_TRACKED_CLIENT_EVENTS = 2048;
 const NORMAL_CLOSURE_CODE = 1000;
 
-// Appends are limited to 500 tokens, which cannot be measured here. 1,800 characters stays under
-// it for English (about 4 characters per token, with margin for numbers and code).
+// Appends are limited to 500 tokens, which cannot be measured here. VERIFIED 2026-11-27: 1,800
+// characters of prose pass, 1,800 characters of dense identifiers (paths, ids, hex) are rejected
+// with invalid_request_error / invalid_value "must not exceed 500 tokens". Truncation therefore
+// uses a pessimistic token estimate (about 1.3x too high for prose) plus a plain character cap.
 export const LIVE_MAX_APPEND_CHARS = 1800;
+export const LIVE_MAX_APPEND_ESTIMATED_TOKENS = 450;
 const TRUNCATION_ELLIPSIS = "…";
+// Letter runs cost one token per 4 letters, digit runs one per 2 digits, every symbol one.
+const TOKEN_PIECE = /[A-Za-z]+|\d+|[^\sA-Za-z\d]/g;
 
 // Documented session.start.input limit: 128 messages and 8,192 rendered tokens. Only the count is
 // enforced here; the token budget is the caller's job.
@@ -91,7 +96,7 @@ const OTHER_FATAL_ERROR_CODES: ReadonlySet<string> = new Set([
   "session_not_found",
 ]);
 
-// session.started.expires_at is an epoch in seconds in the docs example (1788307200). UNVERIFIED.
+// session.started.expires_at is an epoch in seconds. VERIFIED 2026-11-27: 7199 s ahead at start.
 const EPOCH_SECONDS_CEILING = 1e11;
 
 const stringField = z.string();
@@ -163,11 +168,39 @@ interface CloseWaiter {
   timer: NodeJS.Timeout;
 }
 
+function pieceTokens(piece: string): number {
+  if (/^[A-Za-z]/.test(piece)) {
+    return Math.ceil(piece.length / 4);
+  }
+  return /^\d/.test(piece) ? Math.ceil(piece.length / 2) : 1;
+}
+
+export function estimateAppendTokens(text: string): number {
+  let tokens = 0;
+  for (const match of text.matchAll(TOKEN_PIECE)) {
+    tokens += pieceTokens(match[0]);
+  }
+  return tokens;
+}
+
 export function truncateForAppend(text: string): string {
-  if (text.length <= LIVE_MAX_APPEND_CHARS) {
+  if (
+    text.length <= LIVE_MAX_APPEND_CHARS &&
+    estimateAppendTokens(text) <= LIVE_MAX_APPEND_ESTIMATED_TOKENS
+  ) {
     return text;
   }
-  return `${text.slice(0, LIVE_MAX_APPEND_CHARS - TRUNCATION_ELLIPSIS.length).trimEnd()}${TRUNCATION_ELLIPSIS}`;
+  let tokens = 0;
+  let cut = 0;
+  for (const match of text.matchAll(TOKEN_PIECE)) {
+    const end = match.index + match[0].length;
+    tokens += pieceTokens(match[0]);
+    if (tokens > LIVE_MAX_APPEND_ESTIMATED_TOKENS - 1 || end > LIVE_MAX_APPEND_CHARS - 1) {
+      break;
+    }
+    cut = end;
+  }
+  return `${text.slice(0, cut).trimEnd()}${TRUNCATION_ELLIPSIS}`;
 }
 
 function mapInitialItem(item: LiveInitialItem): Record<string, unknown> {

@@ -7,7 +7,9 @@ import {
 } from "../test-utils/fake-openai-live-server.js";
 import {
   LIVE_MAX_APPEND_CHARS,
+  LIVE_MAX_APPEND_ESTIMATED_TOKENS,
   LIVE_MAX_INITIAL_ITEMS,
+  estimateAppendTokens,
   OpenAILiveSession,
   type OpenAILiveSessionOptions,
 } from "./openai-live.js";
@@ -445,6 +447,27 @@ describe("OpenAILiveSession appends", () => {
     expect(content.length).toBeLessThanOrEqual(LIVE_MAX_APPEND_CHARS);
     expect(content.endsWith("…")).toBe(true);
     expect(content.startsWith("word word")).toBe(true);
+  });
+
+  it("truncates dense identifier text by estimated tokens, well below the character cap", async () => {
+    const { server, session } = await connectedHarness();
+    const dense = "src/app/a9f3c/b71e2d.ts:0x3fa91c2e;id=7c9e41ab-55d0-4b8e;".repeat(32);
+    expect(dense.length).toBeGreaterThan(1700);
+    session.note(dense, "del_1");
+    const sent = await server.nextClientEvent("session.thinking.append");
+    const content = sent.content as string;
+    expect(content.length).toBeLessThan(dense.length / 2);
+    expect(estimateAppendTokens(content)).toBeLessThanOrEqual(LIVE_MAX_APPEND_ESTIMATED_TOKENS);
+    expect(content.endsWith("…")).toBe(true);
+    expect(dense.startsWith(content.slice(0, -1))).toBe(true);
+  });
+
+  it("keeps a 1,200 character summary of ordinary prose intact", async () => {
+    const { server, session } = await connectedHarness();
+    const summary = "The agent finished the refactor and all tests are green. ".repeat(21).trim();
+    session.say(summary, "del_1");
+    const sent = await server.nextClientEvent("session.commentary.append");
+    expect(sent.content).toBe(summary);
   });
 
   it("leaves text at the budget untouched", async () => {
