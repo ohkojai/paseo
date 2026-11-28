@@ -2806,6 +2806,17 @@ const PROBES: Record<string, ProbeDefinition> = {
   P11A: { ids: ["P11A"], inAll: false, run: (ctx) => probeReliability(ctx, "A") },
   P11B: { ids: ["P11B"], inAll: false, run: (ctx) => probeReliability(ctx, "B") },
   P12: { ids: ["P12"], inAll: false, run: probeApprovalFlow },
+  P12N: {
+    ids: ["P12N"],
+    inAll: false,
+    run: async (ctx) => [
+      await approvalCase(ctx, {
+        id: "P12-no",
+        answer: "noDont",
+        confirmation: "Denied. The agent will not run it.",
+      }),
+    ],
+  },
   P13: { ids: ["P13"], inAll: false, run: probeInterruptions },
   P13B: { ids: ["P13B"], inAll: false, run: probeBackchannels },
 };
