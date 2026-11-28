@@ -79,6 +79,11 @@ describe("resolveRealtimeVoiceConfig", () => {
     expect(resolve({}, { PASEO_VOICE_MODE_ENABLED: "true" }).voiceModeEnabled).toBe(true);
   });
 
+  test("env turns on the output audio timing log, which is off by default", () => {
+    expect(resolve({}, {}).audioDebug).toBeUndefined();
+    expect(resolve({}, { PASEO_REALTIME_AUDIO_DEBUG: "1" }).audioDebug).toBe(true);
+  });
+
   describe("API key", () => {
     const sites = {
       stt: { provider: "openai", apiKey: "sk-stt", baseUrl: "https://stt.test/v1" },

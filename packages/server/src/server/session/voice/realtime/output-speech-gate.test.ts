@@ -127,6 +127,18 @@ describe("OutputSpeechGate speech segments", () => {
 
     // 300 speech + 300 hangover; of the 400 ms dropped, the last 100 ms is pre-roll; 300 speech.
     expect(forwardedMs(out)).toBe(300 + 300 + 100 + 300);
+    expect(gate.droppedMs).toBe(300);
+  });
+
+  it("counts dropped quiet audio, including frames discarded without a pre-roll", () => {
+    const withPreRoll = setup();
+    withPreRoll.gate.process(toPcm16(silence(500, RATE)));
+    // The newest quiet frame is held as pre-roll, not dropped.
+    expect(withPreRoll.gate.droppedMs).toBe(400);
+
+    const withoutPreRoll = setup({ preRollMs: 0 });
+    withoutPreRoll.gate.process(toPcm16(silence(500, RATE)));
+    expect(withoutPreRoll.gate.droppedMs).toBe(500);
   });
 
   it("pre-rolls exactly 100 ms before a speech start", () => {
@@ -242,6 +254,7 @@ describe("OutputSpeechGate clock", () => {
     expect(gate.isSpeaking).toBe(false);
     expect(gate.lastLoudAt).toBeNull();
     expect(gate.msSinceLastLoud()).toBe(Number.POSITIVE_INFINITY);
+    expect(gate.droppedMs).toBe(0);
     // The carried half frame and the pre-roll are gone: only the new frame comes out.
     expect(gate.process(toPcm16(speech(900, 100)))).toHaveLength(1);
   });

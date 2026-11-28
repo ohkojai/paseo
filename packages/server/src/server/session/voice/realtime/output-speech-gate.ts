@@ -11,6 +11,7 @@
  * `hangoverMs` of quiet has passed, then the segment closes and quiet frames are dropped.
  * `isSpeaking` is true from the first loud frame to the end of the hangover. `lastLoudAt` is the
  * injected clock time at which the latest loud frame was processed (null before any).
+ * `droppedMs` counts the quiet audio dropped since construction or `reset()`.
  * Time comes only from the injected clock.
  */
 import type { GuardClock } from "./guards.js";
@@ -22,7 +23,9 @@ export const DEFAULT_SPEECH_RMS = 100;
 export const DEFAULT_GATE_HANGOVER_MS = 300;
 export const DEFAULT_GATE_PRE_ROLL_MS = 100;
 
-const FRAME_BYTES = (OUTPUT_GATE_SAMPLE_RATE_HZ * 2 * OUTPUT_GATE_FRAME_MS) / 1000;
+export const OUTPUT_GATE_FRAME_BYTES =
+  (OUTPUT_GATE_SAMPLE_RATE_HZ * 2 * OUTPUT_GATE_FRAME_MS) / 1000;
+const FRAME_BYTES = OUTPUT_GATE_FRAME_BYTES;
 
 export interface OutputSpeechGateOptions {
   clock?: GuardClock;
@@ -57,6 +60,7 @@ export class OutputSpeechGate {
   private speaking = false;
   private quietRun = 0;
   private loudAt: number | null = null;
+  private droppedFrames = 0;
 
   constructor(options: OutputSpeechGateOptions = {}) {
     this.clock = options.clock ?? systemGuardClock;
@@ -71,6 +75,10 @@ export class OutputSpeechGate {
 
   get isSpeaking(): boolean {
     return this.speaking;
+  }
+
+  get droppedMs(): number {
+    return this.droppedFrames * OUTPUT_GATE_FRAME_MS;
   }
 
   get lastLoudAt(): number | null {
@@ -106,6 +114,7 @@ export class OutputSpeechGate {
     this.speaking = false;
     this.quietRun = 0;
     this.loudAt = null;
+    this.droppedFrames = 0;
   }
 
   private processFrame(frame: Buffer, forwarded: Buffer[]): void {
@@ -133,11 +142,13 @@ export class OutputSpeechGate {
 
   private holdPreRoll(frame: Buffer): void {
     if (this.preRollFrames === 0) {
+      this.droppedFrames += 1;
       return;
     }
     this.preRoll.push(frame);
     if (this.preRoll.length > this.preRollFrames) {
       this.preRoll.shift();
+      this.droppedFrames += 1;
     }
   }
 }

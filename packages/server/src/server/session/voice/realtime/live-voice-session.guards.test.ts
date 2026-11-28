@@ -719,6 +719,35 @@ describe("cleanup", () => {
   });
 });
 
+describe("output audio timing log", () => {
+  it("logs each chunk's timing and the app's playback lag, never the audio, when enabled", async () => {
+    const h = await startedHarness({ capturingLogger: true, config: { audioDebug: true } });
+
+    h.streamModel(600, "loud");
+    h.streamModel(1000, "quiet");
+    h.acknowledgeAll();
+
+    const chunks = h.logs.filter((line) => line.msg === "Live voice audio chunk");
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(chunks[0]).toMatchObject({ level: 30, leadMs: 0, isLast: false });
+    expect(typeof chunks[0].chunkMs).toBe("number");
+    const played = h.logs.filter((line) => line.msg === "Live voice audio played");
+    expect(played).toHaveLength(chunks.length);
+    expect(typeof played[0].lagMs).toBe("number");
+    expect(h.logs.some((line) => "audio" in line || "pcm" in line)).toBe(false);
+  });
+
+  it("logs nothing about chunks by default", async () => {
+    const h = await startedHarness({ capturingLogger: true });
+
+    h.streamModel(600, "loud");
+    h.streamModel(1000, "quiet");
+    h.acknowledgeAll();
+
+    expect(h.logs.some((line) => line.msg.startsWith("Live voice audio"))).toBe(false);
+  });
+});
+
 describe("usage logging", () => {
   it("logs usage updates at debug and the final usage at info", async () => {
     const h = await startedHarness({ capturingLogger: true });
