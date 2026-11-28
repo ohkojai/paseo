@@ -29,6 +29,27 @@ export const SpeechTtsSettingsSchema = z.union([
   z.object({ provider: z.string(), ...ModelFields }).passthrough(),
 ]);
 
+const RealtimeTurnDetectionFields = {
+  threshold: z.number().optional(),
+  prefixPaddingMs: z.number().optional(),
+  silenceDurationMs: z.number().optional(),
+};
+
+// Read side: the API key never leaves the daemon, `hasApiKey` reports whether one is stored.
+const RealtimeVoiceSettingsSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    vendor: z.string().optional(),
+    model: z.string().optional(),
+    voice: z.string().optional(),
+    hasApiKey: z.boolean().optional(),
+    baseUrl: z.string().optional(),
+    turnDetection: z.object(RealtimeTurnDetectionFields).passthrough().optional(),
+    idleTimeoutMs: z.number().optional(),
+    maxSessionMs: z.number().optional(),
+  })
+  .passthrough();
+
 export const SpeechSettingsSchema = z
   .object({
     dictation: z.object({ enabled: z.boolean(), stt: SpeechSttSettingsSchema }).passthrough(),
@@ -42,6 +63,8 @@ export const SpeechSettingsSchema = z
           .passthrough()
           .optional(),
         turnDetection: z.object({ provider: z.string().optional() }).passthrough().optional(),
+        engine: z.string().optional(),
+        realtime: RealtimeVoiceSettingsSchema.optional(),
       })
       .passthrough(),
   })
@@ -98,6 +121,27 @@ const SpeechTtsSettingsPatchSchema = z.union([
     })
     .passthrough(),
 ]);
+const RealtimeVoiceSettingsPatchSchema = z
+  .object({
+    enabled: z.boolean().nullable().optional(),
+    vendor: z.string().nullable().optional(),
+    model: z.string().nullable().optional(),
+    voice: z.string().nullable().optional(),
+    apiKey: z.string().nullable().optional(),
+    baseUrl: z.string().nullable().optional(),
+    turnDetection: z
+      .object({
+        threshold: z.number().nullable().optional(),
+        prefixPaddingMs: z.number().nullable().optional(),
+        silenceDurationMs: z.number().nullable().optional(),
+      })
+      .passthrough()
+      .optional(),
+    idleTimeoutMs: z.number().nullable().optional(),
+    maxSessionMs: z.number().nullable().optional(),
+  })
+  .passthrough();
+
 export const SpeechSettingsPatchSchema = z
   .object({
     dictation: z
@@ -123,6 +167,8 @@ export const SpeechSettingsPatchSchema = z
           .object({ provider: z.string().nullable().optional() })
           .passthrough()
           .optional(),
+        engine: z.string().nullable().optional(),
+        realtime: RealtimeVoiceSettingsPatchSchema.optional(),
       })
       .passthrough()
       .optional(),

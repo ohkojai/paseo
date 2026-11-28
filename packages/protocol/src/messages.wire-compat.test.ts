@@ -713,6 +713,59 @@ test("speech config reads remain compatible with clients before features and fut
   ).toEqual({ provider: "future", region: "eu" });
 });
 
+test("realtime voice engine settings survive wire reads and patches", () => {
+  const oldSchema = MutableDaemonConfigSchema.omit({ features: true, envOverrides: true });
+  const base = oldSchema.parse({
+    providers: {},
+    relay: { enabled: false },
+    mcp: { enabled: true, injectIntoAgents: true },
+  });
+  const read = {
+    ...base,
+    features: {
+      dictation: { enabled: true, stt: { provider: "local" } },
+      voiceMode: {
+        enabled: true,
+        stt: { provider: "local" },
+        tts: { provider: "local" },
+        engine: "realtime",
+        realtime: {
+          enabled: true,
+          vendor: "openai",
+          model: "gpt-realtime-2.1-mini",
+          voice: "marin",
+          hasApiKey: true,
+          turnDetection: { threshold: 0.6, silenceDurationMs: 700 },
+          idleTimeoutMs: 300000,
+        },
+      },
+    },
+    envOverrides: { "features.voiceMode.engine": "PASEO_VOICE_ENGINE" },
+  };
+  expect(MutableDaemonConfigSchema.parse(read).features?.voiceMode).toEqual(
+    read.features.voiceMode,
+  );
+  expect(oldSchema.parse(read)).toEqual(read);
+
+  const patch = {
+    features: {
+      voiceMode: {
+        engine: "realtime",
+        realtime: { voice: "cedar", apiKey: null, turnDetection: { threshold: null } },
+      },
+    },
+  };
+  expect(MutableDaemonConfigPatchSchema.parse(patch)).toEqual(patch);
+});
+
+test("server info carries the optional realtime voice feature flag", () => {
+  const parse = (features: Record<string, boolean>) =>
+    ServerInfoStatusPayloadSchema.parse({ status: "server_info", serverId: "s", features });
+
+  expect(parse({ realtimeVoice: true }).features).toEqual({ realtimeVoice: true });
+  expect(parse({ speechSettings: true }).features?.realtimeVoice).toBeUndefined();
+});
+
 describe("provider metrics", () => {
   const metrics = [
     { label: "Model", value: "gpt-5.5" },
