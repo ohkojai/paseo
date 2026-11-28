@@ -9,12 +9,14 @@ import {
   SettingsDetailRow,
   SettingsRow,
   SettingsSection,
+  SettingsSwitch,
 } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useAppSettings } from "@/hooks/use-settings";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { SpeechProviderSheet } from "./speech-provider-sheet";
@@ -49,6 +51,11 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   const localModels = useLocalSpeechModels(serverId);
   const { refresh: refreshModels } = localModels;
   const [sheet, setSheet] = useState<OpenSheet | null>(null);
+  const { settings, updateSettings } = useAppSettings();
+  const setThinkingTone = useCallback(
+    (thinkingToneWhileWorking: boolean) => void updateSettings({ thinkingToneWhileWorking }),
+    [updateSettings],
+  );
 
   // Selecting a model changes which models are in use, so the catalog is re-read after a save.
   const save = useCallback<SavePatch>(
@@ -142,6 +149,12 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
             envVar={envOverrides["features.voiceMode.enabled"]}
             value={features.voiceMode.enabled}
             onChange={setVoiceModeEnabled}
+          />
+          <SettingsSwitch
+            label={t("settings.voice.voiceMode.thinkingTone")}
+            hint={t("settings.voice.voiceMode.thinkingToneHint")}
+            value={settings.thinkingToneWhileWorking}
+            onValueChange={setThinkingTone}
           />
           {siteRow("voiceMode.stt", t("settings.voice.sites.voiceModeStt"))}
           {siteRow("voiceMode.tts", t("settings.voice.sites.voiceModeTts"))}

@@ -228,6 +228,24 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result.chatOutlineEnabled).toBe(false);
   });
 
+  it("keeps the realtime thinking tone off by default", async () => {
+    const result = await loadAppSettingsFromStorage(makeDeps());
+
+    expect(result.thinkingToneWhileWorking).toBe(false);
+  });
+
+  it("loads an enabled realtime thinking tone preference", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ thinkingToneWhileWorking: true }),
+      }),
+    });
+
+    const result = await loadAppSettingsFromStorage(deps);
+
+    expect(result.thinkingToneWhileWorking).toBe(true);
+  });
+
   it("uses Enter to send by default", async () => {
     const deps = makeDeps();
 

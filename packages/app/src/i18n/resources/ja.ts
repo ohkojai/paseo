@@ -2606,6 +2606,8 @@ export const ja: TranslationResources = {
         info: "ボイスモードは話した内容を文字起こしし、エージェントの返答を読み上げます。",
         enabled: "ボイスモード",
         enabledHint: "ハンズフリーでエージェントと会話します",
+        thinkingTone: "エージェントの作業中に待機音を鳴らす",
+        thinkingToneHint: "リアルタイム音声のみ。この端末に保存されます。",
       },
       openai: {
         apiKey: "API キー",

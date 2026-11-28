@@ -2623,6 +2623,8 @@ export const ptBR: TranslationResources = {
         info: "O modo de voz transcreve o que você diz e lê em voz alta as respostas do agente.",
         enabled: "Modo de voz",
         enabledHint: "Converse com seus agentes sem usar as mãos",
+        thinkingTone: "Tom de espera enquanto o agente trabalha",
+        thinkingToneHint: "Apenas para voz em tempo real. Salvo neste dispositivo.",
       },
       openai: {
         apiKey: "Chave de API",
