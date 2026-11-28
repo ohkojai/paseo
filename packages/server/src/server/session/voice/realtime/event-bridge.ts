@@ -247,7 +247,7 @@ export class RealtimeEventBridge {
         count += 1;
       }
     }
-    return count;
+    return this.pendingProgress ? count + 1 : count;
   }
 
   /** Ids fully delivered over the bridge's lifetime, in delivery order. */
@@ -562,10 +562,7 @@ export class RealtimeEventBridge {
         continue;
       }
       this.clearReannounce(entry);
-      entry.spokenPending = false;
-      if (!entry.itemSent) {
-        this.entries.delete(id);
-      }
+      this.entries.delete(id);
     }
   }
 }
