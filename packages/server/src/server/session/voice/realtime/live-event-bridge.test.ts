@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { RealtimeBridgeEvent, TurnSummaryInputs } from "./event-bridge.js";
+import type { RealtimeBridgeEvent, TurnSummaryInputs } from "./agent-event-mapper.js";
 import { ResponseRateCap } from "./guards.js";
 import {
   LIVE_FINISHED_SUMMARY_MAX_CHARS,
   LiveEventBridge,
+  truncateHeadTail,
   type LiveEventBridgeOptions,
   type PermissionAnnouncement,
 } from "./live-event-bridge.js";
@@ -1004,5 +1005,21 @@ describe("LiveEventBridge lifecycle", () => {
 
     h.bridge.dispose();
     expect(unsubscribed).toBe(1);
+  });
+});
+
+describe("truncateHeadTail", () => {
+  it("returns short text unchanged", () => {
+    expect(truncateHeadTail("short", 100)).toBe("short");
+  });
+
+  it("stays within the limit and does not split surrogate pairs", () => {
+    const text = "😀".repeat(400);
+
+    const result = truncateHeadTail(text, 100);
+
+    expect(result.length).toBeLessThanOrEqual(100);
+    expect(result).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    expect(result).not.toMatch(/(?<![\ud800-\udbff])[\udc00-\udfff]/);
   });
 });

@@ -6,8 +6,8 @@ import type {
   AgentTimelineItem,
 } from "../../../../agent/agent-sdk-types.js";
 import type { SessionOutboundMessage } from "../../../../messages.js";
-import type { AgentContextInput } from "../context-seed.js";
-import type { RealtimeAgentHost, RealtimeAgentStatus } from "../delegation-tools.js";
+import type { AgentContextInput } from "../live-instructions.js";
+import type { RealtimeAgentHost, RealtimeAgentStatus } from "../realtime-agent-types.js";
 import {
   LiveVoiceSession,
   type LiveVoiceEndReason,

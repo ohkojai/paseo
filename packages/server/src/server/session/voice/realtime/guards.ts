@@ -341,36 +341,3 @@ export class DelegationRateGuard {
     return this.isTripped;
   }
 }
-
-export interface ToolChainGuardOptions {
-  maxCalls?: number;
-}
-
-/** Trips when more than `maxCalls` (default 10) tool calls happen with no `reset()` between. */
-export class ToolChainGuard {
-  private readonly maxCalls: number;
-  private calls = 0;
-
-  constructor(options: ToolChainGuardOptions = {}) {
-    this.maxCalls = options.maxCalls ?? 10;
-  }
-
-  get chainLength(): number {
-    return this.calls;
-  }
-
-  get tripped(): boolean {
-    return this.calls > this.maxCalls;
-  }
-
-  /** Records one tool call and returns whether the chain limit is exceeded. */
-  recordToolCall(): boolean {
-    this.calls += 1;
-    return this.tripped;
-  }
-
-  /** Call on user speech and on agent events. */
-  reset(): void {
-    this.calls = 0;
-  }
-}

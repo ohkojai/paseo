@@ -10,12 +10,33 @@ import type {
   ToolCallDetail,
   ToolCallTimelineItem,
 } from "../../../agent/agent-sdk-types.js";
-import type { RealtimeBridgeEvent } from "./event-bridge.js";
 import {
   summarizePermissionRequest,
   summarizeToolDetail,
   truncateText,
 } from "./timeline-digest.js";
+
+export interface TurnSummaryInputs {
+  /** Last assistant message of the turn, untruncated. Null when the turn produced none. */
+  finalAssistantText: string | null;
+  toolCallCount: number;
+  failedToolCallCount: number;
+  /** Distinct paths of completed edit/write tool calls. */
+  changedFiles: readonly string[];
+}
+
+export type RealtimeBridgeEvent =
+  | { type: "turn_finished"; eventId: string; summary: TurnSummaryInputs }
+  | {
+      type: "permission_requested";
+      eventId: string;
+      requestId: string;
+      tool: string;
+      summary: string;
+    }
+  | { type: "permission_resolved"; requestId: string }
+  | { type: "run_error"; eventId: string; message: string }
+  | { type: "progress"; eventId: string; line: string };
 
 export const DEFAULT_MAPPER_PROGRESS_MIN_INTERVAL_MS = 2_000;
 

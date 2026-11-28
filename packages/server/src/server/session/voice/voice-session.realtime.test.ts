@@ -20,9 +20,9 @@ import {
   type VoiceSessionHost,
   type VoiceSessionOptions,
 } from "./voice-session.js";
-import { baseConfig } from "./realtime/test-utils/realtime-voice-harness.js";
+import { baseConfig } from "./realtime/test-utils/live-voice-harness.js";
 import type { CreateRealtimeEngineParams } from "./realtime/realtime-engine-factory.js";
-import { RealtimeVendorError } from "./realtime/vendor/realtime-vendor.js";
+import { LiveVendorError } from "./realtime/vendor/live-vendor.js";
 
 const AGENT_A = "11111111-1111-4111-8111-111111111111";
 const AGENT_B = "22222222-2222-4222-8222-222222222222";
@@ -248,7 +248,7 @@ describe("VoiceSession with the realtime engine", () => {
 
   test("a start the vendor rejects is refused with the vendor's message and leaves voice off", async () => {
     const { voice, emitted, nextStartError, engines } = setup();
-    nextStartError.current = new RealtimeVendorError("auth_failed", "The API key was rejected.");
+    nextStartError.current = new LiveVendorError("auth_failed", "The API key was rejected.");
 
     await voice.handleSetVoiceMode(true, AGENT_A, "req-1");
 
@@ -270,7 +270,7 @@ describe("VoiceSession with the realtime engine", () => {
 
   test("a connection failure is retryable", async () => {
     const { voice, emitted, nextStartError } = setup();
-    nextStartError.current = new RealtimeVendorError("connect_timeout", "Timed out connecting.");
+    nextStartError.current = new LiveVendorError("connect_timeout", "Timed out connecting.");
 
     await voice.handleSetVoiceMode(true, AGENT_A, "req-1");
 

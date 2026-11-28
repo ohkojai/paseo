@@ -4,11 +4,15 @@ import type { AgentMessageDelivery } from "../../../agent/agent-messages/index.j
 import { sendPromptToAgent } from "../../../agent/agent-prompt.js";
 import { respondToAgentPermission } from "../../../agent/permission-response.js";
 import type { AgentStorage } from "../../../agent/agent-storage.js";
-import type { AgentContextInput } from "./context-seed.js";
-import type { RealtimeAgentHost, RealtimeAgentStatus } from "./delegation-tools.js";
-import type { RealtimeAgentContextSource } from "./realtime-voice-session.js";
+import type { AgentContextInput } from "./live-instructions.js";
+import type { RealtimeAgentHost, RealtimeAgentStatus } from "./realtime-agent-types.js";
 
 const CONTEXT_TIMELINE_ITEMS = 40;
+
+/** What the engine needs to know about the bound agent, fetched on every (re)connect. */
+export interface RealtimeAgentContextSource {
+  getContext(): Promise<AgentContextInput>;
+}
 
 type RealtimeAgentManager = Pick<
   AgentManager,
@@ -28,10 +32,10 @@ export interface RealtimeAgentHostDeps {
 }
 
 /**
- * The realtime model's hands on its one bound agent. Voice requests go through the shared prompt
+ * The voice engine's hands on its one bound agent. Voice requests go through the shared prompt
  * path as a steer: a request made while the agent runs joins that run instead of replacing it, and
- * it never clears permissions the agent is blocked on (the user answers those, or the model does
- * through `answer_permission`).
+ * it never clears permissions the agent is blocked on (the user answers those, or the voice
+ * router does once the user's spoken answer is classified).
  */
 export function createRealtimeAgentHost(deps: RealtimeAgentHostDeps): RealtimeAgentHost {
   const { agentManager, logger } = deps;

@@ -23,7 +23,7 @@ import { toResolver, type Resolvable } from "../../speech/provider-resolver.js";
 import type { SpeechReadinessSnapshot, SpeechReadinessState } from "../../speech/speech-runtime.js";
 import type { ResolvedRealtimeVoiceConfig } from "./realtime/realtime-config.js";
 import type { CreateRealtimeEngineParams } from "./realtime/realtime-engine-factory.js";
-import { isRealtimeVendorError } from "./realtime/vendor/realtime-vendor.js";
+import { isLiveVendorError } from "./realtime/vendor/live-vendor.js";
 
 const PCM_SAMPLE_RATE = 16000;
 const PCM_CHANNELS = 1;
@@ -95,7 +95,7 @@ class RealtimeVoiceStartError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : "Failed to start realtime voice", { cause });
     this.name = "RealtimeVoiceStartError";
-    const code = isRealtimeVendorError(cause) ? cause.code : "connect_failed";
+    const code = isLiveVendorError(cause) ? cause.code : "connect_failed";
     this.reasonCode = `realtime_${code}`;
     this.retryable = !["auth_failed", "quota_exhausted", "session_config_rejected"].includes(code);
   }

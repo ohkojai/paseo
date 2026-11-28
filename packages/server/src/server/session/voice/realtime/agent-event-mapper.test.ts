@@ -10,8 +10,9 @@ import {
   createAgentEventMapperState,
   mapAgentStreamEventToBridgeEvents,
   type AgentEventMapperContext,
+  type RealtimeBridgeEvent,
 } from "./agent-event-mapper.js";
-import { RealtimeEventBridge, type RealtimeBridgeEvent } from "./event-bridge.js";
+import { LiveEventBridge } from "./live-event-bridge.js";
 import { ManualClock } from "./test-utils/manual-clock.js";
 
 const AGENT_ID = "agent-1";
@@ -379,16 +380,19 @@ describe("agent event mapper feeding the bridge", () => {
   it("announces a finished turn once even if the same completion is mapped twice", () => {
     const clock = new ManualClock();
     const items: string[] = [];
-    const bridge = new RealtimeEventBridge({
+    const bridge = new LiveEventBridge({
       clock,
       sink: {
-        createItem: (item) => items.push(item.type === "message" ? item.text : ""),
-        createResponse: () => undefined,
+        say: ({ text }) => items.push(text),
+        guide: (text) => items.push(text),
+        note: () => undefined,
       },
       gate: {
-        isResponseActive: () => false,
+        isModelSpeaking: () => false,
         isUserSpeaking: () => false,
-        tryAcquireResponse: () => true,
+        ackPending: () => false,
+        tryAcquireSpoken: () => true,
+        delegationIdFor: () => "delegation-1",
       },
     });
     const h = createMapperHarness();

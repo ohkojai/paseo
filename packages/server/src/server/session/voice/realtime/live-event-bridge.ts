@@ -26,12 +26,7 @@
  */
 import type { GuardClock, GuardTimerHandle } from "./guards.js";
 import { systemGuardClock } from "./guards.js";
-import {
-  describeTurnCounts,
-  truncateHeadTail,
-  type RealtimeBridgeEvent,
-  type TurnSummaryInputs,
-} from "./event-bridge.js";
+import type { RealtimeBridgeEvent, TurnSummaryInputs } from "./agent-event-mapper.js";
 import { buildSayGuide, buildTellGuide } from "./live-instructions.js";
 import { truncateText } from "./timeline-digest.js";
 
@@ -51,6 +46,49 @@ const ERROR_MESSAGE_MAX_CHARS = 400;
 const PROGRESS_LINE_MAX_CHARS = 240;
 const TOOL_NAME_MAX_CHARS = 100;
 const PERMISSION_SUMMARY_MAX_CHARS = 300;
+
+const OMISSION_MARKER = "\n[... middle omitted ...]\n";
+
+function sliceEnd(text: string, end: number): string {
+  const lastCode = end > 0 ? text.charCodeAt(end - 1) : 0;
+  return lastCode >= 0xd800 && lastCode <= 0xdbff ? text.slice(0, end - 1) : text.slice(0, end);
+}
+
+function sliceStart(text: string, start: number): string {
+  const code = start < text.length ? text.charCodeAt(start) : 0;
+  return code >= 0xdc00 && code <= 0xdfff ? text.slice(start + 1) : text.slice(start);
+}
+
+/** Keeps the head (60%) and the tail of `text` within `maxChars`, marking the cut. */
+export function truncateHeadTail(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  const budget = maxChars - OMISSION_MARKER.length;
+  if (budget < 2) {
+    return truncateText(text, maxChars);
+  }
+  const headChars = Math.ceil(budget * 0.6);
+  const tailChars = budget - headChars;
+  return `${sliceEnd(text, headChars)}${OMISSION_MARKER}${sliceStart(text, text.length - tailChars)}`;
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+export function describeTurnCounts(summary: TurnSummaryInputs): string {
+  const parts: string[] = [];
+  if (summary.toolCallCount > 0) {
+    const failed =
+      summary.failedToolCallCount > 0 ? ` (${summary.failedToolCallCount} failed)` : "";
+    parts.push(`${plural(summary.toolCallCount, "tool call")}${failed}`);
+  }
+  if (summary.changedFiles.length > 0) {
+    parts.push(`${plural(summary.changedFiles.length, "file")} changed`);
+  }
+  return parts.join(", ");
+}
 
 export interface LiveBridgeSink {
   say(input: { text: string; delegationId: string }): void;

@@ -1,16 +1,36 @@
-import {
-  AGENT_CONTEXT_ITEM_MAX_CHARS,
-  AGENT_CONTEXT_MAX_CHARS,
-  AGENT_CONTEXT_MAX_ITEMS,
-  type AgentContextInput,
-  type RealtimeInstructionsInput,
-  type RealtimeTranscriptUtterance,
-} from "./context-seed.js";
+import type { AgentPermissionRequest, AgentTimelineItem } from "../../../agent/agent-sdk-types.js";
+import type { RealtimeAgentStatus } from "./realtime-agent-types.js";
 import {
   buildTimelineDigestLines,
   summarizePermissionRequest,
   truncateText,
 } from "./timeline-digest.js";
+
+export const AGENT_CONTEXT_MAX_CHARS = 12_000;
+export const AGENT_CONTEXT_MAX_ITEMS = 30;
+export const AGENT_CONTEXT_ITEM_MAX_CHARS = 600;
+
+export interface RealtimeInstructionsInput {
+  agentTitle: string;
+  cwd: string;
+  provider: string;
+  model: string | null;
+}
+
+export interface AgentContextInput {
+  title: string;
+  cwd: string;
+  provider: string;
+  model: string | null;
+  status: RealtimeAgentStatus;
+  pendingPermissions: readonly AgentPermissionRequest[];
+  recentItems: readonly AgentTimelineItem[];
+}
+
+export interface RealtimeTranscriptUtterance {
+  role: "user" | "assistant";
+  text: string;
+}
 
 export const LIVE_INSTRUCTIONS_MAX_CHARS = 3000;
 export const LIVE_START_INPUT_MAX_MESSAGES = 128;

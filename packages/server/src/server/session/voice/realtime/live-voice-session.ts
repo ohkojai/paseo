@@ -23,12 +23,11 @@ import { parsePcmRateFromFormat } from "../../../speech/audio.js";
 import {
   createAgentEventMapperState,
   mapAgentStreamEventToBridgeEvents,
+  type RealtimeBridgeEvent,
 } from "./agent-event-mapper.js";
 import { Pcm16Upsampler16To24 } from "./audio-resample.js";
 import { BargeInController } from "./barge-in-controller.js";
-import type { RealtimeAgentHost } from "./delegation-tools.js";
 import { DelegationRouter, type PendingApproval } from "./delegation-router.js";
-import type { RealtimeBridgeEvent } from "./event-bridge.js";
 import {
   DelegationRateGuard,
   ErrorBurstGuard,
@@ -46,7 +45,8 @@ import { LocalSpeechDetector, LOCAL_SPEECH_SAMPLE_RATE_HZ } from "./local-speech
 import { OutputPacer, type PacedAudioChunk } from "./output-pacer.js";
 import { OutputSpeechGate } from "./output-speech-gate.js";
 import type { ResolvedRealtimeVoiceConfig } from "./realtime-config.js";
-import type { RealtimeAgentContextSource } from "./realtime-voice-session.js";
+import type { RealtimeAgentContextSource } from "./realtime-agent-host.js";
+import type { RealtimeAgentHost } from "./realtime-agent-types.js";
 import { TranscriptLog, type RealtimeUtterance } from "./transcript-log.js";
 import {
   LIVE_AUDIO_SAMPLE_RATE_HZ,

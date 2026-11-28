@@ -6,7 +6,6 @@ import {
   ReconnectBackoff,
   ResponseRateCap,
   SessionCapGuard,
-  ToolChainGuard,
 } from "./guards.js";
 import { ManualClock } from "./test-utils/manual-clock.js";
 
@@ -287,31 +286,6 @@ describe("DelegationRateGuard", () => {
     clock.advance(MINUTE);
 
     expect(guard.record()).toBe(false);
-    expect(guard.tripped).toBe(false);
-  });
-});
-
-describe("ToolChainGuard", () => {
-  it("trips on the eleventh tool call without a reset", () => {
-    const guard = new ToolChainGuard();
-
-    const results = Array.from({ length: 11 }, () => guard.recordToolCall());
-
-    expect(results.slice(0, 10)).toEqual(Array(10).fill(false));
-    expect(results[10]).toBe(true);
-    expect(guard.tripped).toBe(true);
-  });
-
-  it("starts a new chain after reset()", () => {
-    const guard = new ToolChainGuard();
-    for (let index = 0; index < 10; index += 1) {
-      guard.recordToolCall();
-    }
-
-    guard.reset();
-
-    expect(guard.chainLength).toBe(0);
-    expect(guard.recordToolCall()).toBe(false);
     expect(guard.tripped).toBe(false);
   });
 });

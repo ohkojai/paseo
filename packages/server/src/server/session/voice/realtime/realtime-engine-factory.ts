@@ -1,22 +1,22 @@
 import type { Logger } from "pino";
 import type { AgentManager } from "../../../agent/agent-manager.js";
 import type { SessionOutboundMessage } from "../../../messages.js";
-import type { RealtimeAgentHost } from "./delegation-tools.js";
-import { createRealtimeAgentContextSource } from "./realtime-agent-host.js";
-import type { ResolvedRealtimeVoiceConfig } from "./realtime-config.js";
 import {
-  RealtimeVoiceSession,
-  type RealtimeVoiceEndReason,
-  type RealtimeVoiceSessionOptions,
-} from "./realtime-voice-session.js";
-import { OpenAIRealtimeSession } from "./vendor/openai-realtime.js";
-import type { RealtimeVendorSession } from "./vendor/realtime-vendor.js";
+  LiveVoiceSession,
+  type LiveVoiceEndReason,
+  type LiveVoiceSessionOptions,
+} from "./live-voice-session.js";
+import { createRealtimeAgentContextSource } from "./realtime-agent-host.js";
+import type { RealtimeAgentHost } from "./realtime-agent-types.js";
+import type { ResolvedRealtimeVoiceConfig } from "./realtime-config.js";
+import { OpenAILiveSession } from "./vendor/openai-live.js";
+import type { LiveVendorSession } from "./vendor/live-vendor.js";
 
 export interface CreateRealtimeEngineParams {
   agentId: string;
   config: ResolvedRealtimeVoiceConfig;
   emit: (message: SessionOutboundMessage) => void;
-  onEnded: (reason: RealtimeVoiceEndReason) => void;
+  onEnded: (reason: LiveVoiceEndReason) => void;
   logger: Logger;
 }
 
@@ -24,23 +24,20 @@ export interface RealtimeEngineFactoryDeps {
   agentManager: AgentManager;
   host: RealtimeAgentHost;
   /** Injected by tests that script the vendor connection. */
-  createVendorSession?: (
-    config: ResolvedRealtimeVoiceConfig,
-    logger: Logger,
-  ) => RealtimeVendorSession;
+  createVendorSession?: (config: ResolvedRealtimeVoiceConfig, logger: Logger) => LiveVendorSession;
 }
 
-export function createRealtimeVendorSession(
+export function createLiveVendorSession(
   config: ResolvedRealtimeVoiceConfig,
   logger: Logger,
-): RealtimeVendorSession {
+): LiveVendorSession {
   if (config.vendor !== "openai") {
     throw new Error(`Realtime voice vendor "${config.vendor}" is not supported`);
   }
   if (!config.apiKey) {
     throw new Error("Realtime voice has no API key");
   }
-  return new OpenAIRealtimeSession({
+  return new OpenAILiveSession({
     apiKey: config.apiKey,
     ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
     logger,
@@ -49,10 +46,10 @@ export function createRealtimeVendorSession(
 
 export function createRealtimeEngineFactory(
   deps: RealtimeEngineFactoryDeps,
-): (params: CreateRealtimeEngineParams) => RealtimeVoiceSession {
-  const createVendor = deps.createVendorSession ?? createRealtimeVendorSession;
+): (params: CreateRealtimeEngineParams) => LiveVoiceSession {
+  const createVendor = deps.createVendorSession ?? createLiveVendorSession;
   return (params) => {
-    const options: RealtimeVoiceSessionOptions = {
+    const options: LiveVoiceSessionOptions = {
       agentId: params.agentId,
       config: params.config,
       createVendorSession: () => createVendor(params.config, params.logger),
@@ -67,6 +64,6 @@ export function createRealtimeEngineFactory(
       onEnded: params.onEnded,
       logger: params.logger,
     };
-    return new RealtimeVoiceSession(options);
+    return new LiveVoiceSession(options);
   };
 }

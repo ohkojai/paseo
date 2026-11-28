@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentPermissionRequest, AgentTimelineItem } from "../../../agent/agent-sdk-types.js";
-import { AGENT_CONTEXT_MAX_CHARS, type AgentContextInput } from "./context-seed.js";
+import { AGENT_CONTEXT_MAX_CHARS, type AgentContextInput } from "./live-instructions.js";
 import {
   buildLiveInstructions,
   buildLiveStartInput,
