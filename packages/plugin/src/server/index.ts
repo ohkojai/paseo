@@ -27,6 +27,7 @@ export type {
   PluginTerminalCreateRequest,
   PluginCommandRunRequest,
   PluginHookAgent,
+  PluginSessionOpenCapabilities,
   PluginSessionOpenRequest,
   PluginTurnOutcome,
   PluginLifecycleEvents,
@@ -45,6 +46,15 @@ export type {
   PluginNotificationSendResult,
   PluginNotificationOpenTarget,
 } from "./notifications.js";
+export type {
+  TunnelEvent,
+  TunnelOpenContext,
+  TunnelProviderRegistration,
+  TunnelProviderStatus,
+  TunnelStability,
+  TunnelStatusContext,
+  TunnelTarget,
+} from "./tunnel.js";
 export type {
   PluginWorktreeContext,
   PluginWorktreeCreateInput,

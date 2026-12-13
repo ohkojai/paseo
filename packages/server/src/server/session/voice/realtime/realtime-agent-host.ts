@@ -16,7 +16,7 @@ export interface RealtimeAgentContextSource {
 
 type RealtimeAgentManager = Pick<
   AgentManager,
-  "getAgent" | "getTimeline" | "getPendingPermissions" | "respondToPermission"
+  "getAgent" | "fetchTimeline" | "getPendingPermissions" | "respondToPermission"
 >;
 
 type PromptSender = typeof sendPromptToAgent;
@@ -65,7 +65,7 @@ export function createRealtimeAgentHost(deps: RealtimeAgentHostDeps): RealtimeAg
     },
 
     async getRecentTimelineItems(agentId, max) {
-      return agentManager.getTimeline(agentId).slice(-max);
+      return readRecentTimelineItems(agentManager, agentId, max);
     },
 
     async getPendingPermissions(agentId) {
@@ -108,6 +108,15 @@ function readPendingPermissions(agentManager: RealtimeAgentManager, agentId: str
   return agentManager.getPendingPermissions(agentId);
 }
 
+async function readRecentTimelineItems(
+  agentManager: RealtimeAgentManager,
+  agentId: string,
+  limit: number,
+) {
+  const { rows } = await agentManager.fetchTimeline(agentId, { direction: "tail", limit });
+  return rows.map(({ item }) => item);
+}
+
 export function createRealtimeAgentContextSource(deps: {
   agentManager: RealtimeAgentManager;
   agentId: string;
@@ -126,7 +135,7 @@ export function createRealtimeAgentContextSource(deps: {
         model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
         status: readStatus(agentManager, agentId),
         pendingPermissions: readPendingPermissions(agentManager, agentId),
-        recentItems: agentManager.getTimeline(agentId).slice(-CONTEXT_TIMELINE_ITEMS),
+        recentItems: await readRecentTimelineItems(agentManager, agentId, CONTEXT_TIMELINE_ITEMS),
       };
     },
   };

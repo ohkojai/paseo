@@ -140,6 +140,7 @@ function setup(
       calls.push(`reload:${agentId}`);
       return { id: agentId } as unknown as ManagedAgent;
     },
+    rewriteClosedAgentConfig: async () => {},
     sendSpokenInput: async () => {},
     interruptAgentIfRunning: async (agentId) => {
       calls.push(`interrupt:${agentId}`);
@@ -540,9 +541,9 @@ describe("VoiceSession engine selection", () => {
 
     await voice.cleanup();
     expect(calls.slice(4)).toEqual([
-      `reload:${AGENT_A}`,
       `unregister-speak:${AGENT_A}`,
       `unregister-context:${AGENT_A}`,
+      `reload:${AGENT_A}`,
     ]);
   });
 

@@ -90,6 +90,7 @@ export function summarizeTimelineItem(
     case "reasoning":
     case "compaction":
     case "plugin":
+    case "provider_switch":
       return null;
   }
 }

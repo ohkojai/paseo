@@ -44,9 +44,9 @@ class FakeAgentManager {
     const agent = this.agents.get(id);
     return agent ? { ...agent } : null;
   }
-  getTimeline(id: string) {
+  async fetchTimeline(id: string, { limit }: { limit: number }) {
     if (!this.agents.has(id)) throw new Error(`Unknown agent '${id}'`);
-    return this.timeline;
+    return { rows: this.timeline.slice(-limit).map((item) => ({ item })) };
   }
   getPendingPermissions(id: string) {
     const agent = this.agents.get(id);

@@ -329,7 +329,7 @@ export interface SpeechService {
   resolveTts: () => TextToSpeechProvider | null;
   resolveTurnDetection: () => TurnDetectionProvider | null;
   resolveDictationStt: () => SpeechToTextProvider | null;
-  resolveDictationSttLanguage: () => string;
+  resolveDictationSttLanguage: () => string | undefined;
   getReadiness: () => SpeechReadinessSnapshot;
   // Holds the API key; callers must not log it.
   getRealtimeConfig: () => ResolvedRealtimeVoiceConfig | null;
@@ -760,7 +760,7 @@ export function createSpeechService(
     resolveSttLanguage: () => speechConfig?.sttLanguages?.voice ?? "en",
     resolveTts: () => ttsService,
     resolveDictationStt: () => dictationSttService,
-    resolveDictationSttLanguage: () => speechConfig?.sttLanguages?.dictation ?? "en",
+    resolveDictationSttLanguage: () => speechConfig?.sttLanguages?.dictation,
     getReadiness: () => lastPublishedReadinessSnapshot ?? computeReadinessSnapshot(),
     getRealtimeConfig: () => speechConfig?.realtime ?? null,
     onReadinessChange: subscribeSpeechReadiness,
