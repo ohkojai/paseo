@@ -68,7 +68,7 @@ node assets/brand/build.mjs
 
 ## App icons
 
-`build-app-icons.mjs` renders every desktop and mobile app icon from `marks/paseo-white.svg`: the white butterfly on a black tile, and a blueprint tile for desktop development builds. Regenerate them after changing the butterfly:
+`build-app-icons.mjs` renders every desktop and mobile app icon from `marks/paseo-white.svg`. Production builds use the white butterfly on a black tile. Desktop and iOS development builds use the blue blueprint tile. Regenerate the icons after changing the butterfly:
 
 ```sh
 node assets/brand/build-app-icons.mjs
@@ -76,11 +76,13 @@ node assets/brand/build-app-icons.mjs
 
 The icons that ship are flat. Each platform masks and lights its own icons, so lit artwork ends up lit twice. `app-icons/` keeps a lit version of the two desktop icons, a baked approximation of macOS Liquid Glass. Nothing uses them.
 
-The packaged Mac app (`packages/desktop/assets/icon.icon`) and the iOS app (`packages/app/assets/images/Paseo.icon`) take their icons from Icon Composer documents the script writes. Xcode's `actool` (26 or later) compiles them into live Liquid Glass layers plus dark, tinted, clear, and pre-26 fallback assets. iOS builds use only `Paseo.icon`; `packages/app/assets/images/icon.png` serves the root Expo `icon` field and Android legacy icons, and the Nix desktop build uses `icon.icns` because it has no Xcode.
+The packaged Mac app (`packages/desktop/assets/icon.icon`) and the iOS app use Icon Composer documents. Xcode's `actool` (26 or later) compiles them into live Liquid Glass layers plus dark, tinted, clear, and pre-26 fallback assets. On iOS, production uses `packages/app/assets/images/Paseo.icon` and `APP_VARIANT=development` uses `packages/app/assets/images/development/Paseo.icon`. Both documents share a basename so Expo can replace the existing Xcode resource in place on prebuild.
+
+`packages/app/assets/images/icon.png` serves the root Expo `icon` field and Android legacy icons. The Nix desktop build uses `icon.icns` because it has no Xcode.
 
 Android uses separate `android-icon-foreground.png` and `android-icon-monochrome.png` layers sized to keep the butterfly inside the `66 dp` circular safe zone on a `108 dp` adaptive canvas, plus a full-bleed opaque `512 × 512` store icon at `fastlane/metadata/android/en-US/images/icon.png` for Google Play and F-Droid. The web manifest splits rounded `purpose: "any"` icons from full-bleed opaque `purpose: "maskable"` icons sized inside the central `80%` safe circle.
 
-To see what Apple renders from either Icon Composer document without packaging the app, export it with Icon Composer's command line tool on a Mac:
+To preview an Icon Composer document without packaging the app, export it with Icon Composer's command line tool on a Mac:
 
 ```sh
 "/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" \

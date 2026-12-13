@@ -2,8 +2,8 @@
 //
 //   node assets/brand/build-app-icons.mjs
 //
-// The artwork is the white butterfly on a black tile. A desktop development build gets the same
-// tile drawn as a blueprint, so it is never mistaken for an installed app.
+// The artwork is the white butterfly on a black tile. Desktop and iOS development builds use
+// a blueprint tile to distinguish them from production builds.
 //
 // The icons that ship are flat. Each platform masks and lights its own icons, and artwork that
 // arrives already lit ends up lit twice. The lit finish is a baked approximation of the Liquid
@@ -373,8 +373,8 @@ async function encodeIcns(icon) {
 
 // An Icon Composer document compiled by Xcode's actool (26 and later). The canvas is the whole
 // tile: the OS adds the mask, margin, Liquid Glass lighting, and dark/tinted/clear variants. The
-// mark stays opaque so it reads as solid white on the black tile.
-function iconComposerFiles({ inkOnTile, squares }) {
+// mark stays opaque so it reads as solid white.
+function iconComposerFiles({ inkOnTile, squares, blueprint }) {
   const layer = "butterfly.svg";
   const document = {
     fill: { solid: "srgb:0.00000,0.00000,0.00000,1.00000" },
@@ -387,10 +387,16 @@ function iconComposerFiles({ inkOnTile, squares }) {
     ],
     "supported-platforms": { squares },
   };
-  return [
-    ["icon.json", `${JSON.stringify(document, null, 2)}\n`],
-    [`Assets/${layer}`, `${markOnlySvg(inkOnTile)}\n`],
-  ];
+  const assets = [[`Assets/${layer}`, `${markOnlySvg(inkOnTile)}\n`]];
+  if (blueprint) {
+    document.groups.push({
+      layers: [{ "image-name": "blueprint.png", name: "blueprint", "is-glass": false }],
+      shadow: { kind: "none", opacity: 0 },
+      translucency: { enabled: false, value: 0.5 },
+    });
+    assets.push(["Assets/blueprint.png", blueprint]);
+  }
+  return [["icon.json", `${JSON.stringify(document, null, 2)}\n`], ...assets];
 }
 
 function write(file, data) {
@@ -469,6 +475,17 @@ async function buildMobileIcons() {
     squares: "shared",
   })) {
     write(`packages/app/assets/images/Paseo.icon/${file}`, content);
+  }
+  // Icon Composer drops stroke opacity on SVG layers, so rasterize the grid.
+  const blueprint = rasterizer(
+    canvasSvg(1, `<defs>${BLUEPRINT_SHEET.defs}</defs>${BLUEPRINT_SHEET.surface}`),
+  );
+  for (const [file, content] of iconComposerFiles({
+    inkOnTile: MOBILE_MARK_INK_ON_TILE,
+    squares: "shared",
+    blueprint: await blueprint.opaquePng(CANVAS),
+  })) {
+    write(`packages/app/assets/images/development/Paseo.icon/${file}`, content);
   }
   write("packages/app/assets/images/icon.png", await square.opaquePng(1024));
   write("packages/app/public/apple-touch-icon.png", await square.opaquePng(180));

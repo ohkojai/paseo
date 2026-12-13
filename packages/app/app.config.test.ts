@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Load the copies the Expo CLI uses for prebuild, not older hoisted ones.
 const requireFromExpo = createRequire(require.resolve("expo/package.json"));
@@ -232,44 +232,83 @@ describe("Android Bold text opt-out", () => {
 });
 
 describe("app icons", () => {
-  it("copies the iOS Icon Composer bundle during prebuild", async () => {
-    const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } =
-      await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join, resolve } = await import("node:path");
-    const prevCwd = process.cwd();
-    const root = mkdtempSync(join(tmpdir(), "paseo-ios-icons-"));
-    try {
-      symlinkSync(resolve(__dirname, "assets"), join(root, "assets"));
-      mkdirSync(join(root, "ios/Paseo.xcodeproj"), { recursive: true });
-      mkdirSync(join(root, "ios/Paseo"), { recursive: true });
-      writeFileSync(join(root, "ios/Paseo/AppDelegate.swift"), "import Expo\n");
-      writeFileSync(join(root, "ios/Paseo/Paseo-Bridging-Header.h"), "");
-      writeFileSync(join(root, "ios/Podfile"), "");
-      writeFileSync(join(root, "ios/Podfile.properties.json"), "{}");
+  const iosIconVariants = [
+    [undefined, "./assets/images/Paseo.icon"],
+    ["production", "./assets/images/Paseo.icon"],
+    ["development", "./assets/images/development/Paseo.icon"],
+  ] as const;
 
-      const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["ios"] });
-      expect(exp.ios?.icon).toBe("./assets/images/Paseo.icon");
-      expect(exp.icon).toBe("./assets/images/icon.png");
-      exp.mods = { ios: { dangerous: exp.mods.ios.dangerous } };
-      process.chdir(root);
-      await compileModsAsync(exp, {
-        projectRoot: root,
-        platforms: ["ios"],
-        assertMissingModProviders: false,
-      });
+  it.each(iosIconVariants)(
+    "copies the iOS icon for %s",
+    async (variant, iconPath) => {
+      const {
+        existsSync,
+        mkdirSync,
+        mkdtempSync,
+        readdirSync,
+        readFileSync,
+        rmSync,
+        symlinkSync,
+        writeFileSync,
+      } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join, resolve } = await import("node:path");
+      const prevCwd = process.cwd();
+      const root = mkdtempSync(join(tmpdir(), "paseo-ios-icons-"));
+      const configPath = resolve(__dirname, "app.config.js");
+      try {
+        vi.stubEnv("APP_VARIANT", variant);
+        // Expo caches the evaluated config, including the variant, by path.
+        delete requireFromExpoCli.cache[configPath];
+        symlinkSync(resolve(__dirname, "assets"), join(root, "assets"));
+        mkdirSync(join(root, "ios/Paseo.xcodeproj"), { recursive: true });
+        mkdirSync(join(root, "ios/Paseo"), { recursive: true });
+        writeFileSync(join(root, "ios/Paseo/AppDelegate.swift"), "import Expo\n");
+        writeFileSync(join(root, "ios/Paseo/Paseo-Bridging-Header.h"), "");
+        writeFileSync(join(root, "ios/Podfile"), "");
+        writeFileSync(join(root, "ios/Podfile.properties.json"), "{}");
 
-      const copiedBundle = join(root, "ios/Paseo/Paseo.icon");
-      const iconJson = JSON.parse(readFileSync(join(copiedBundle, "icon.json"), "utf8"));
-      const layer = iconJson.groups?.[0]?.layers?.[0]?.["image-name"];
-      expect(layer).toBe("butterfly.svg");
-      expect(existsSync(join(copiedBundle, "Assets", layer))).toBe(true);
-      expect(existsSync(resolve(__dirname, exp.icon as string))).toBe(true);
-    } finally {
-      process.chdir(prevCwd);
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
+        const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["ios"] });
+        expect(exp.ios?.icon).toBe(iconPath);
+        expect(exp.icon).toBe("./assets/images/icon.png");
+        exp.mods = { ios: { dangerous: exp.mods.ios.dangerous } };
+        process.chdir(root);
+        await compileModsAsync(exp, {
+          projectRoot: root,
+          platforms: ["ios"],
+          assertMissingModProviders: false,
+        });
+
+        const sourceBundle = resolve(__dirname, iconPath);
+        const copiedBundle = join(root, "ios/Paseo/Paseo.icon");
+        const copiedDocument = readFileSync(join(copiedBundle, "icon.json"), "utf8");
+        expect(copiedDocument).toBe(readFileSync(join(sourceBundle, "icon.json"), "utf8"));
+        const iconDocument: { groups: { layers: { "image-name": string }[] }[] } =
+          JSON.parse(copiedDocument);
+        const referencedImages = iconDocument.groups
+          .flatMap((group) => group.layers)
+          .map((layer) => layer["image-name"]);
+        expect(referencedImages).toContain("butterfly.svg");
+        expect(referencedImages.includes("blueprint.png")).toBe(variant === "development");
+
+        const layers = readdirSync(join(sourceBundle, "Assets")).sort();
+        expect(layers).toEqual(expect.arrayContaining(referencedImages));
+        expect(readdirSync(join(copiedBundle, "Assets")).sort()).toEqual(layers);
+        for (const layer of layers) {
+          expect(readFileSync(join(copiedBundle, "Assets", layer))).toEqual(
+            readFileSync(join(sourceBundle, "Assets", layer)),
+          );
+        }
+        expect(existsSync(resolve(__dirname, exp.icon as string))).toBe(true);
+      } finally {
+        delete requireFromExpoCli.cache[configPath];
+        vi.unstubAllEnvs();
+        process.chdir(prevCwd);
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 
   it("generates Android adaptive foreground, monochrome, and background icon resources during prebuild", async () => {
     const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } =
