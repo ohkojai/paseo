@@ -169,10 +169,10 @@ interface InFlight {
 
 function buildFinishedText(summary: TurnSummaryInputs): string {
   const counts = describeTurnCounts(summary);
-  const header = `The coding agent finished its turn${counts ? ` (${counts})` : ""}.`;
+  const header = `I finished the run${counts ? ` (${counts})` : ""}.`;
   const text = summary.finalAssistantText?.trim();
   if (!text) {
-    return `${header} It produced no final message.`;
+    return `${header} I have no final message.`;
   }
   return truncateHeadTail(`${header} ${text}`, LIVE_FINISHED_SUMMARY_MAX_CHARS);
 }
@@ -180,7 +180,7 @@ function buildFinishedText(summary: TurnSummaryInputs): string {
 function buildPermissionText(permission: PermissionAnnouncement): string {
   const tool = truncateText(permission.tool, TOOL_NAME_MAX_CHARS);
   const summary = truncateText(permission.summary, PERMISSION_SUMMARY_MAX_CHARS);
-  return `The agent needs permission to use ${tool}: ${summary}. Allow or deny?`;
+  return `I need permission to use ${tool}: ${summary}. Allow or deny?`;
 }
 
 export class LiveEventBridge {
@@ -286,12 +286,12 @@ export class LiveEventBridge {
           permission,
           runKey: event.eventId,
           spokenText: text,
-          noteText: `The agent is waiting for permission. ${text}`,
+          noteText: `Waiting for permission. ${text}`,
         });
         break;
       }
       case "run_error": {
-        const text = `The agent's run failed: ${truncateText(event.message, ERROR_MESSAGE_MAX_CHARS)}`;
+        const text = `My run failed: ${truncateText(event.message, ERROR_MESSAGE_MAX_CHARS)}`;
         this.addEntry({
           id: event.eventId,
           kind: "error",
@@ -335,7 +335,7 @@ export class LiveEventBridge {
       return;
     }
     this.seenIds.add(id);
-    const text = input.allow ? "Approved." : "Denied. The agent will not run it.";
+    const text = input.allow ? "Approved." : "Denied. I won't run it.";
     this.addEntry({
       id,
       kind: "decision",

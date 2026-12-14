@@ -146,7 +146,7 @@ function progress(eventId: string, line: string): RealtimeBridgeEvent {
   return { type: "progress", eventId, line };
 }
 
-const PERMISSION_TEXT = "The agent needs permission to use Bash: run rm -rf build. Allow or deny?";
+const PERMISSION_TEXT = "I need permission to use Bash: run rm -rf build. Allow or deny?";
 
 describe("LiveEventBridge delivery", () => {
   it("says a finished turn on its delegation, once the gate is open", () => {
@@ -161,7 +161,7 @@ describe("LiveEventBridge delivery", () => {
       {
         kind: "say",
         delegationId: "d1",
-        text: "The coding agent finished its turn (3 tool calls (1 failed), 1 file changed). Refactored the parser.",
+        text: "I finished the run (3 tool calls (1 failed), 1 file changed). Refactored the parser.",
       },
     ]);
     expect(h.gate.runKeys).toEqual(["f1"]);
@@ -182,7 +182,7 @@ describe("LiveEventBridge delivery", () => {
     expect(h.calls).toEqual([
       {
         kind: "guide",
-        text: buildTellGuide("The coding agent finished its turn. Refactored the parser."),
+        text: buildTellGuide("I finished the run. Refactored the parser."),
       },
     ]);
   });
@@ -196,7 +196,7 @@ describe("LiveEventBridge delivery", () => {
     });
 
     expect(h.calls[0]).toMatchObject({
-      text: "The coding agent finished its turn (2 files changed). It produced no final message.",
+      text: "I finished the run (2 files changed). I have no final message.",
     });
   });
 
@@ -221,7 +221,7 @@ describe("LiveEventBridge delivery", () => {
     const call = h.calls[0];
     expect(call.kind).toBe("guide");
     if (call.kind === "guide") {
-      expect(call.text).toContain("<say>The agent's run failed: fail yyy");
+      expect(call.text).toContain("<say>My run failed: fail yyy");
       expect(call.text.length).toBeLessThan(1500);
     }
   });
@@ -526,9 +526,7 @@ describe("LiveEventBridge voice decisions", () => {
     const h = createHarness();
     h.bridge.pushPermissionDecision({ requestId: "req-p1", allow: false });
 
-    expect(h.calls).toEqual([
-      { kind: "guide", text: buildSayGuide("Denied. The agent will not run it.") },
-    ]);
+    expect(h.calls).toEqual([{ kind: "guide", text: buildSayGuide("Denied. I won't run it.") }]);
   });
 
   it("cancels a pending re-announcement and dedupes a repeated decision", () => {
@@ -699,7 +697,7 @@ describe("LiveEventBridge speech verification", () => {
       {
         kind: "note",
         delegationId: "d1",
-        text: "The coding agent finished its turn. Result text.",
+        text: "I finished the run. Result text.",
       },
     ]);
     expect(h.bridge.delivered).toEqual(["f1"]);
@@ -818,7 +816,7 @@ describe("LiveEventBridge staleness", () => {
       {
         kind: "note",
         delegationId: "d1",
-        text: "The coding agent finished its turn. Old result.",
+        text: "I finished the run. Old result.",
       },
     ]);
     expect(h.bridge.delivered).toEqual(["f1"]);

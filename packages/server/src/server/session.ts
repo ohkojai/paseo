@@ -10400,6 +10400,7 @@ export class Session {
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
+    const addChatContext = this.voiceSessions.captureRealtimeChatContext();
     const resolved = await this.resolveAgentIdentifier(msg.agentId);
     if (!resolved.ok) {
       this.emit({
@@ -10443,6 +10444,7 @@ export class Session {
         activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
       };
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
+      let confirmedDirectSend = false;
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
@@ -10513,6 +10515,8 @@ export class Session {
             this.delivery.requestSignal,
           );
         }
+        confirmedDirectSend =
+          result.disposition === "steered" || result.disposition === "turn_started";
       };
       if (msg.sourceAgentId || requested === "queue") {
         // The queue owns the message until it is delivered, so a retry is answered at once.
@@ -10548,6 +10552,7 @@ export class Session {
           error: null,
         },
       });
+      if (confirmedDirectSend) addChatContext?.(msg, agentId);
     } catch (error) {
       if (this.delivery.requestSignal.aborted) return;
       this.handleAgentRunError(resolved.agentId, error, "Failed to send agent message");

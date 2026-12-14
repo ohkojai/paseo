@@ -6,6 +6,7 @@ import {
 } from "./live-voice-session.js";
 import { FakeLiveVendorSession } from "./test-utils/fake-live-vendor-session.js";
 import {
+  AGENT_ID,
   MINUTE,
   SECOND,
   activityLogs,
@@ -98,6 +99,22 @@ describe("idle guard", () => {
     h.streamModel(MINUTE + SECOND, "quiet");
 
     expect(h.ended).toEqual([expect.objectContaining({ code: "idle" })]);
+  });
+
+  it("delivers chat context without extending the idle timeout", async () => {
+    const h = await startedHarness({ config: { idleTimeoutMs: 2 * SECOND } });
+    await h.elapse(SECOND);
+    h.engine.addAcceptedChatContext({
+      agentId: AGENT_ID,
+      messageId: "chat-1",
+      text: "Check this later",
+      imageCount: 0,
+    });
+    expect(h.vendor().notes).toHaveLength(1);
+
+    await h.elapse(SECOND);
+    expect(h.ended).toEqual([expect.objectContaining({ code: "idle" })]);
+    expectNoLeftovers(h);
   });
 });
 
@@ -221,9 +238,7 @@ describe("reconnect", () => {
     await h.elapse(1000);
     h.clock.advance(60 * SECOND);
 
-    expect(h.vendor().guides).toEqual([
-      expect.stringContaining("Reminder. The agent needs permission"),
-    ]);
+    expect(h.vendor().guides).toEqual([expect.stringContaining("Reminder. I need permission")]);
   });
 
   it("retries a failed attempt after 2 s, then 4 s, and gives up after the third failure", async () => {

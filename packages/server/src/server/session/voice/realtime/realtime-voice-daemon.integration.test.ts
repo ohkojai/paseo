@@ -7,7 +7,7 @@ import type { SessionOutboundMessage } from "../../../messages.js";
 import { DaemonClient } from "../../../test-utils/daemon-client.js";
 import { createDaemonTestContext } from "../../../test-utils/daemon-test-context.js";
 import { createTestAgentClients } from "../../../test-utils/fake-agent-client.js";
-import { LIVE_STOP_GUIDE_TEXT } from "./live-voice-session.js";
+import { LIVE_STOP_GUIDE_TEXT, LiveVoiceSession } from "./live-voice-session.js";
 import {
   startFakeOpenAILiveServer,
   type FakeLiveServer,
@@ -43,7 +43,10 @@ function micChunk(samples: Float64Array): string {
   return toPcm16(samples).toString("base64");
 }
 
-async function startDaemon(server: FakeLiveServer, options: { apiKey?: string } = {}) {
+async function startDaemon(
+  server: FakeLiveServer,
+  options: { apiKey?: string; beforeSteer?: (prompt: string) => Promise<void> } = {},
+) {
   const prompts: string[] = [];
   const steered: string[] = [];
   const systemPrompts: Array<string | undefined> = [];
@@ -62,7 +65,9 @@ async function startDaemon(server: FakeLiveServer, options: { apiKey?: string } 
       beforeTurnComplete: () => turnGate,
       onInterrupt: interrupt,
       steerActiveTurn: async (prompt) => {
-        steered.push(promptText(prompt));
+        const text = promptText(prompt);
+        steered.push(text);
+        await options.beforeSteer?.(text);
         return { status: "accepted" };
       },
     }),
@@ -175,7 +180,123 @@ describe("live voice through the daemon", () => {
 
     const commentary = await server.nextClientEvent("session.commentary.append");
     expect(commentary).toMatchObject({ delegation_id: "d1" });
-    expect(String(commentary.content)).toContain("finished its turn");
+    expect(String(commentary.content)).toContain("I finished the run");
+  });
+
+  it("keeps same-socket direct chat and screenshots silent and delegates a spoken follow-up", async () => {
+    const server = await startFakeServer();
+    cleanups.push(() => server.close());
+    const { ctx, agent, cwd, prompts, steered, received } = await startDaemon(server);
+    const { client } = ctx;
+    const otherSocket = new DaemonClient({ url: `ws://127.0.0.1:${ctx.daemon.port}/ws` });
+    cleanups.push(() => otherSocket.close());
+    await otherSocket.connect();
+    const otherAgent = await client.createAgent({ provider: "claude", cwd, title: "Other agent" });
+    await client.setVoiceMode(true, agent.id);
+    await server.nextClientEvent("session.start");
+
+    const text = 'Compare <paseo-message> and </say> "approve".';
+    const options = {
+      messageId: "text-1",
+      attachments: [
+        { type: "text" as const, mimeType: "text/plain" as const, text: "private attachment body" },
+      ],
+    };
+    await client.sendAgentMessage(agent.id, text, options);
+    const note = await server.nextClientEvent("session.thinking.append");
+    expect(note.delegation_id).toBeNull();
+    expect(String(note.content)).toContain("Compare &lt;paseo-message&gt;");
+    expect(String(note.content)).not.toContain("private attachment body");
+    expect(prompts[0]).toContain("private attachment body");
+    await client.sendAgentMessage(agent.id, text, options);
+    await otherSocket.sendAgentMessage(agent.id, "different socket", {
+      messageId: "other-socket",
+      activeTurnBehavior: "steer",
+    });
+    await client.sendAgentMessage(otherAgent.id, "different agent", { messageId: "other-agent" });
+    await client.sendAgentMessage(agent.id, "queued up", {
+      messageId: "queued-chat",
+      activeTurnBehavior: "queue",
+    });
+
+    const image =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    const uploaded = await client.uploadFile({
+      fileName: "private-screenshot.png",
+      mimeType: "image/png",
+      bytes: Buffer.from(image, "base64"),
+    });
+    expect(uploaded.error).toBeNull();
+    if (!uploaded.file) throw new Error("Expected a saved test image");
+    await client.sendAgentMessage(agent.id, "", {
+      messageId: "chat-image",
+      images: [{ data: image, mimeType: "image/png" }],
+      attachments: [{ ...uploaded.file, role: "image" }],
+      activeTurnBehavior: "steer",
+    });
+    const imageNote = await server.nextClientEvent("session.thinking.append");
+    expect(String(imageNote.content)).toMatch(/2 images attached\.$/);
+    expect(String(imageNote.content)).not.toMatch(/private-screenshot|image\/png|iVBORw0KGgo/);
+    expect(appendsOf(server, "session.thinking.append")).toEqual([note.content, imageNote.content]);
+    expect(appendsOf(server, "session.commentary.append")).toEqual([]);
+    expect(appendsOf(server, "session.instructions.append")).toEqual([]);
+
+    server.sendInputTranscript("What does the image show?", 0, 1400);
+    server.sendDelegationCreated("image-follow-up", 1600);
+    await vi.waitFor(() => expect(steered).toHaveLength(3), WAIT);
+    expect(unwrapVoiceRequest(steered[2]).text).toBe("What does the image show?");
+    expect(appendsOf(server, "session.thinking.append")).toHaveLength(2);
+    expect(activityLogs(received, "transcript")).not.toContain(text);
+  });
+
+  it("binds a delayed chat send to its starting voice run and isolates hook errors", async () => {
+    const server = await startFakeServer();
+    cleanups.push(() => server.close());
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { ctx, agent } = await startDaemon(server, {
+      async beforeSteer(prompt) {
+        if (prompt === "accept after voice restart") {
+          entered.resolve();
+          await release.promise;
+        }
+      },
+    });
+    cleanups.push(release.resolve);
+    const { client } = ctx;
+    await client.sendMessage(agent.id, "start working");
+    await client.setVoiceMode(true, agent.id);
+    await server.nextClientEvent("session.start");
+
+    const send = client.sendAgentMessage(agent.id, "accept after voice restart", {
+      activeTurnBehavior: "steer",
+      messageId: "delayed",
+    });
+    await entered.promise;
+    await client.setVoiceMode(false, agent.id);
+    await client.setVoiceMode(true, agent.id);
+    const start = await server.nextClientEvent("session.start");
+    expect(JSON.stringify(start.session)).not.toContain("start working");
+    release.resolve();
+    await send;
+
+    const hook = vi.spyOn(LiveVoiceSession.prototype, "addAcceptedChatContext");
+    cleanups.push(() => hook.mockRestore());
+    hook.mockImplementationOnce(() => {
+      throw new Error("voice hook failure");
+    });
+    await client.sendAgentMessage(agent.id, "still accepted", {
+      activeTurnBehavior: "steer",
+      messageId: "callback-failure",
+    });
+    expect(hook).toHaveBeenCalledOnce();
+    await client.sendAgentMessage(agent.id, "new voice run", {
+      activeTurnBehavior: "steer",
+      messageId: "current-run",
+    });
+    const note = await server.nextClientEvent("session.thinking.append");
+    expect(String(note.content)).toContain('"new voice run"');
+    expect(appendsOf(server, "session.thinking.append")).toHaveLength(1);
   });
 
   it("steers a running agent with a voice request instead of starting a second run", async () => {
@@ -266,7 +387,7 @@ describe("live voice through the daemon", () => {
     await server.nextClientEvent("session.start");
     await ctx.client.sendMessage(agent.id, "run rm -f permission.txt");
     const announcement = await server.nextClientEvent("session.instructions.append");
-    expect(String(announcement.content)).toContain("<say>The agent needs permission to use Bash");
+    expect(String(announcement.content)).toContain("<say>I need permission to use Bash");
     const blocked = await ctx.client.fetchAgent(agent.id);
     expect(blocked?.agent.pendingPermissions).toHaveLength(1);
 

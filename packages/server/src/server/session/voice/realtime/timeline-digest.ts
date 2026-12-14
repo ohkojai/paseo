@@ -4,7 +4,6 @@ import type {
   ToolCallDetail,
   ToolCallTimelineItem,
 } from "../../../agent/agent-sdk-types.js";
-import { unwrapVoiceRequest } from "./voice-request.js";
 
 export const DEFAULT_TIMELINE_ITEM_MAX_CHARS = 600;
 const TOOL_SUMMARY_MAX_CHARS = 160;
@@ -72,11 +71,6 @@ export function summarizeTimelineItem(
   maxChars: number = DEFAULT_TIMELINE_ITEM_MAX_CHARS,
 ): string | null {
   switch (item.type) {
-    case "user_message": {
-      const { text, wasVoice } = unwrapVoiceRequest(item.text);
-      const tag = wasVoice ? " (via voice)" : "";
-      return `user${tag}: ${truncateText(text.trim(), maxChars)}`;
-    }
     case "assistant_message":
       return `assistant: ${truncateText(item.text.trim(), maxChars)}`;
     case "tool_call":
@@ -88,6 +82,7 @@ export function summarizeTimelineItem(
     case "todo":
       return `todo: ${item.items.length} item(s)`;
     case "reasoning":
+    case "user_message":
     case "compaction":
     case "plugin":
     case "provider_switch":
@@ -95,10 +90,9 @@ export function summarizeTimelineItem(
   }
 }
 
-export interface TimelineDigestOptions {
-  maxItems: number;
-  maxItemChars?: number;
-  maxChars: number;
+export interface TimelineDigestLine {
+  text: string;
+  chatMessageKey?: string;
 }
 
 /**
@@ -106,23 +100,15 @@ export interface TimelineDigestOptions {
  * oldest lines until the joined text fits `maxChars`.
  */
 export function buildTimelineDigestLines(
-  items: readonly AgentTimelineItem[],
-  options: TimelineDigestOptions,
-): string[] {
-  const maxItemChars = options.maxItemChars ?? DEFAULT_TIMELINE_ITEM_MAX_CHARS;
-  const lines: string[] = [];
-  for (const item of items) {
-    const line = summarizeTimelineItem(item, maxItemChars);
-    if (line !== null) {
-      lines.push(line);
-    }
-  }
+  lines: readonly TimelineDigestLine[],
+  options: { maxItems: number; maxChars: number },
+): TimelineDigestLine[] {
   const recent = options.maxItems > 0 ? lines.slice(-options.maxItems) : [];
 
   let total = 0;
   let firstKept = recent.length;
   for (let index = recent.length - 1; index >= 0; index -= 1) {
-    const cost = recent[index].length + (total === 0 ? 0 : 1);
+    const cost = recent[index].text.length + (total === 0 ? 0 : 1);
     if (total + cost > options.maxChars) {
       break;
     }

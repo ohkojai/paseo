@@ -22,6 +22,7 @@ import {
   stripVoiceModeToolPolicy,
 } from "../../voice-config.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "../../voice-types.js";
+import type { AcceptedChatContext } from "./realtime/chat-context.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../../agent/agent-sdk-types.js";
 import type { LocalSpeechModelId } from "../../speech/providers/local/models.js";
@@ -196,6 +197,7 @@ export interface RealtimeVoiceEngine {
   handleAudioPlayed(id: string): void;
   stop(reason: string): void;
   cleanup(): void;
+  addAcceptedChatContext?(input: AcceptedChatContext): void;
 }
 
 export interface VoiceSessionRealtimeOptions {
@@ -586,6 +588,20 @@ export class VoiceSession {
   private resolveRealtimeConfig(): ResolvedRealtimeVoiceConfig | null {
     const config = this.realtime?.getConfig();
     return config?.engine === "realtime" ? config : null;
+  }
+
+  captureRealtimeChatContext(): ((input: AcceptedChatContext) => void) | undefined {
+    const engine = this.realtimeEngine;
+    if (this.closed || !engine?.addAcceptedChatContext) return undefined;
+    return (input) => {
+      if (
+        !this.closed &&
+        this.realtimeEngine === engine &&
+        this.voiceModeAgentId === input.agentId
+      ) {
+        engine.addAcceptedChatContext?.(input);
+      }
+    };
   }
 
   /**

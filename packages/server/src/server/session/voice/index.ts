@@ -1,5 +1,6 @@
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import type { OwnedOperation, SessionDelivery } from "../owned-subscriptions/index.js";
+import { CHAT_CONTEXT_MAX_IMAGES } from "./realtime/chat-context.js";
 import { VoiceSession, type VoiceSessionOptions } from "./voice-session.js";
 
 type VoiceMessage = Extract<
@@ -24,6 +25,8 @@ interface ActiveVoiceSource {
   closing: boolean;
 }
 
+type ChatRequest = Extract<SessionInboundMessage, { type: "send_agent_message_request" }>;
+
 /** Audio conversations belong to their requesting socket, including bootstrap and finalization. */
 export class VoiceSessions {
   private readonly sources = new Map<object, ActiveVoiceSource>();
@@ -36,6 +39,36 @@ export class VoiceSessions {
 
   get hasDemand(): boolean {
     return [...this.sources.values()].some((source) => !source.closing);
+  }
+
+  captureRealtimeChatContext(): ((request: ChatRequest, agentId: string) => void) | undefined {
+    const source = this.delivery.currentSource;
+    const active = source && this.sources.get(source);
+    if (!active || active.closing) return undefined;
+    const append = active.voice.captureRealtimeChatContext();
+    if (!append) return undefined;
+
+    return (request, agentId) => {
+      const { text, messageId } = request;
+      if (
+        !messageId ||
+        request.sourceAgentId !== undefined ||
+        request.sourceAgentServerId !== undefined ||
+        request.activeTurnBehavior === "queue"
+      ) {
+        return;
+      }
+      try {
+        let imageCount = Math.min(request.images?.length ?? 0, CHAT_CONTEXT_MAX_IMAGES);
+        for (const attachment of request.attachments ?? []) {
+          if (imageCount === CHAT_CONTEXT_MAX_IMAGES) break;
+          if (attachment.type === "uploaded_file" && attachment.role === "image") imageCount++;
+        }
+        append({ agentId, messageId, text, imageCount });
+      } catch {
+        this.options.logger.warn({ kind: "unexpected" }, "Live chat context could not be added");
+      }
+    };
   }
 
   handleMessage(message: VoiceMessage): Promise<void> {

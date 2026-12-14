@@ -27,6 +27,7 @@ import {
 } from "./agent-event-mapper.js";
 import { Pcm16Upsampler16To24 } from "./audio-resample.js";
 import { BargeInController } from "./barge-in-controller.js";
+import { chatMessageKey, formatChatContext, type AcceptedChatContext } from "./chat-context.js";
 import { DelegationRouter, type PendingApproval } from "./delegation-router.js";
 import {
   DelegationRateGuard,
@@ -40,7 +41,11 @@ import {
   type GuardTimerHandle,
 } from "./guards.js";
 import { LiveEventBridge } from "./live-event-bridge.js";
-import { buildLiveInstructions, buildLiveStartInput } from "./live-instructions.js";
+import {
+  AGENT_CONTEXT_ITEM_MAX_CHARS,
+  buildLiveInstructions,
+  buildLiveStartInput,
+} from "./live-instructions.js";
 import { LocalSpeechDetector, LOCAL_SPEECH_SAMPLE_RATE_HZ } from "./local-speech-detector.js";
 import { OUTPUT_BYTES_PER_MS, OutputPacer, type PacedAudioChunk } from "./output-pacer.js";
 import { OUTPUT_GATE_FRAME_BYTES, OutputSpeechGate } from "./output-speech-gate.js";
@@ -56,7 +61,7 @@ import {
   type LiveVendorEvent,
   type LiveVendorSession,
 } from "./vendor/live-vendor.js";
-import { wrapVoiceRequest } from "./voice-request.js";
+import { unwrapVoiceRequest, wrapVoiceRequest } from "./voice-request.js";
 
 export const LIVE_ROTATION_MARGIN_MS = 2 * 60 * 1000;
 export const LIVE_ROTATION_FALLBACK_MS = 55 * 60 * 1000;
@@ -79,6 +84,7 @@ export const LIVE_ABORT_POLL_MS = 50;
 export const LIVE_ABORT_SQUELCH_CEILING_MS = 10_000;
 export const LIVE_STOP_GUIDE_TEXT = "Stop talking and wait for the user.";
 
+const CHAT_CONTEXT_MAX_ITEMS = 24;
 const MIC_INPUT_RATE_HZ = LOCAL_SPEECH_SAMPLE_RATE_HZ;
 const SILENCE_FRAME_BYTES = (MIC_INPUT_RATE_HZ * 2 * LIVE_SILENCE_FRAME_MS) / 1000;
 
@@ -173,9 +179,16 @@ function normalizeSpeech(text: string): string {
 /** One vendor connection. Its listener is attached before `connect()` so `started` is seen. */
 interface VendorSlot {
   vendor: LiveVendorSession;
+  chatToken: symbol;
+  seededChatKeys: ReadonlySet<string>;
   expiresAt: number | null;
   unsubscribe: () => void;
   closedBeforeAdopted: boolean;
+}
+
+interface RecentChatEntry {
+  text: string;
+  deliveredTo: symbol | null;
 }
 
 interface TurnBuffer {
@@ -202,6 +215,7 @@ export class LiveVoiceSession {
   private readonly detector: LocalSpeechDetector;
   private readonly bargeIn: BargeInController;
   private readonly timers = new Map<TimerName, GuardTimerHandle>();
+  private readonly recentChat = new Map<string, RecentChatEntry>();
 
   private router: DelegationRouter;
   private bridge: LiveEventBridge | null = null;
@@ -337,6 +351,38 @@ export class LiveVoiceSession {
       this.logger.warn({ kind: errorKind(error) }, "Live voice start failed");
       this.teardown();
       throw error;
+    }
+  }
+
+  /** Only the owning session's confirmed, unsourced chat sends call this method. */
+  addAcceptedChatContext(input: AcceptedChatContext): void {
+    if (
+      this.isStopped() ||
+      this.lifecycle === "created" ||
+      input.agentId !== this.options.agentId ||
+      !input.messageId ||
+      unwrapVoiceRequest(input.text).wasVoice
+    ) {
+      return;
+    }
+    const key = chatMessageKey(input.messageId);
+    if (this.recentChat.has(key)) return;
+    const text = formatChatContext(input, AGENT_CONTEXT_ITEM_MAX_CHARS);
+    if (text === null) return;
+    this.recentChat.set(key, { text, deliveredTo: null });
+    if (this.recentChat.size > CHAT_CONTEXT_MAX_ITEMS) {
+      const first = this.recentChat.keys().next();
+      if (!first.done) this.recentChat.delete(first.value);
+    }
+    if (this.current !== null) this.flushChatContext(this.current);
+  }
+
+  private flushChatContext(slot: VendorSlot): void {
+    for (const [key, entry] of this.recentChat) {
+      if (this.current !== slot) return;
+      if (entry.deliveredTo === slot.chatToken || slot.seededChatKeys.has(key)) continue;
+      if (!this.safely("chat context note", () => slot.vendor.note(entry.text, null))) return;
+      entry.deliveredTo = slot.chatToken;
     }
   }
 
@@ -502,7 +548,7 @@ export class LiveVoiceSession {
     } catch (error) {
       this.logger.warn({ kind: errorKind(error) }, "Live voice request was not delivered");
       this.safely("delivery failure note", () =>
-        this.requireVendor().note("The last request could not be delivered to the agent.", null),
+        this.requireVendor().note("I couldn't confirm that the last request was sent.", null),
       );
     }
   }
@@ -522,7 +568,7 @@ export class LiveVoiceSession {
       );
     } catch (error) {
       this.logger.warn({ kind: errorKind(error) }, "Live voice permission answer failed");
-      this.bridge?.pushSpokenInfo("Sorry, I could not deliver your answer to the agent.");
+      this.bridge?.pushSpokenInfo("I couldn't confirm your answer.");
       return;
     }
     this.bridge?.pushPermissionDecision(input);
@@ -563,10 +609,17 @@ export class LiveVoiceSession {
     if (kind !== "initial") {
       this.flushTurnBuffers();
     }
+    const seed = buildLiveStartInput({
+      context,
+      transcriptTail: this.transcriptLog.utterances,
+      recentChat: this.recentChat,
+    });
     const { config } = this.options;
     const vendor = this.options.createVendorSession();
     const slot: VendorSlot = {
       vendor,
+      chatToken: Symbol(),
+      seededChatKeys: seed.seededChatKeys,
       expiresAt: null,
       unsubscribe: () => undefined,
       closedBeforeAdopted: false,
@@ -582,10 +635,7 @@ export class LiveVoiceSession {
           provider: context.provider,
           model: context.model,
         }),
-        initialInput: buildLiveStartInput({
-          context,
-          transcriptTail: this.transcriptLog.utterances,
-        }),
+        initialInput: seed.input,
         audioFormat: { encoding: "pcm16", sampleRateHz: LIVE_AUDIO_SAMPLE_RATE_HZ },
         delegation: { type: "client" },
       });
@@ -630,6 +680,7 @@ export class LiveVoiceSession {
     this.warnedSilenceFillStopped = false;
     this.setTimer("mic", LIVE_MIC_STALL_MS, () => this.onMicWatchdog());
     this.armRotation(slot.expiresAt);
+    this.flushChatContext(slot);
     if (kind !== "initial") {
       this.bridge?.resetForNewSession();
     }
@@ -1147,11 +1198,13 @@ export class LiveVoiceSession {
   // ---------------------------------------------------------------- lifecycle
 
   /** Vendor calls fail with `not_connected` when the socket died; the close event drives recovery. */
-  private safely(action: string, run: () => void): void {
+  private safely(action: string, run: () => void): boolean {
     try {
       run();
+      return true;
     } catch (error) {
       this.logger.warn({ action, kind: errorKind(error) }, "Live vendor call failed");
+      return false;
     }
   }
 
@@ -1194,6 +1247,7 @@ export class LiveVoiceSession {
     }
     this.idleGuard.stop();
     this.capGuard.stop();
+    this.recentChat.clear();
     this.bridge?.dispose();
     this.bridge = null;
     this.router.dispose();

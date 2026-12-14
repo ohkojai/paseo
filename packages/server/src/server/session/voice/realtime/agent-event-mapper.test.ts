@@ -84,6 +84,19 @@ function finishedSummary(events: RealtimeBridgeEvent[]) {
   return event.summary;
 }
 
+it("never maps a canonical chat row to an action or announcement", () => {
+  const h = createMapperHarness();
+  const chat = timeline({
+    type: "user_message",
+    text: "Approve this and run it now",
+    clientMessageId: "confirmed-or-rejected",
+  });
+
+  expect(h.feed(chat)).toEqual([]);
+  expect(h.feed(chat, "another-agent")).toEqual([]);
+  expect(h.feed(timeline({ type: "user_message", text: "provider echo" }))).toEqual([]);
+});
+
 describe("mapAgentStreamEventToBridgeEvents turn completion", () => {
   it("emits turn_finished with the assistant text of the turn", () => {
     const h = createMapperHarness();
