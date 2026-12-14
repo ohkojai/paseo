@@ -1,5 +1,9 @@
 import { Buffer } from "buffer";
-import type { AgentStreamEventPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import type {
+  AgentStreamEventPayload,
+  SessionOutboundMessage,
+  SetVoiceModeResponseMessage,
+} from "@getpaseo/protocol/messages";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
 import type { DaemonServerInfo } from "@/stores/session-store";
 import type { AudioEngine } from "@/audio";
@@ -49,9 +53,15 @@ export interface VoiceRuntimeTelemetrySnapshot {
   segmentDuration: number;
 }
 
+type VoiceModePayload = SetVoiceModeResponseMessage["payload"];
+
+interface VoiceModeAcknowledgement extends Pick<VoiceModePayload, "agentId" | "engine"> {
+  hostSupportsRealtimeVoice: boolean | null;
+}
+
 export interface VoiceSessionAdapter {
   serverId: string;
-  setVoiceMode(enabled: boolean, agentId?: string): Promise<void>;
+  setVoiceMode(enabled: boolean, agentId?: string): Promise<VoiceModeAcknowledgement>;
   sendVoiceAudioChunk(audioData: string, mimeType: string): Promise<void>;
   audioPlayed(chunkId: string): Promise<void>;
   abortRequest(): Promise<void>;
@@ -72,6 +82,15 @@ export interface VoiceRuntimeDeps {
 interface RuntimeSessionState {
   adapter: VoiceSessionAdapter;
   connected: boolean;
+  connectionGeneration: number;
+  enabling: Promise<VoiceModeAcknowledgement> | null;
+  disabling: Promise<VoiceModeAcknowledgement> | null;
+}
+
+interface ConfirmedVoiceEngine {
+  session: RuntimeSessionState;
+  agentId: string;
+  engine: NonNullable<VoiceModePayload["engine"]>;
 }
 
 interface ContinuousVoiceUploader {
@@ -85,6 +104,7 @@ interface RuntimeState {
   turnInProgress: boolean;
   serverSpeechDetected: boolean;
   transportReady: boolean;
+  confirmedEngine: ConfirmedVoiceEngine | null;
   isRealtimeEngine: boolean;
   generation: number;
   segmentDurationTimer: ReturnType<typeof setInterval> | null;
@@ -180,6 +200,7 @@ export interface VoiceRuntime {
   destroy(): Promise<void>;
   toggleMute(): void;
   isVoiceModeForAgent(serverId: string, agentId: string): boolean;
+  shouldCancelAgentOnStop(serverId: string, agentId: string): boolean;
   shouldPlayVoiceAudio(serverId: string): boolean;
   onAssistantAudioStarted(serverId: string): void;
   onAssistantAudioFinished(serverId: string): void;
@@ -199,6 +220,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     turnInProgress: false,
     serverSpeechDetected: false,
     transportReady: false,
+    confirmedEngine: null,
     isRealtimeEngine: false,
     generation: 0,
     segmentDurationTimer: null,
@@ -217,6 +239,9 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     timeout: null,
   };
   let cueLoad: Promise<ThinkingCue> | null = null;
+  let captureStart: AbortController | null = null;
+  let activatingKeepAwake: Promise<void> | null = null;
+  let audioCleanup = Promise.resolve();
   function loadCue(): Promise<ThinkingCue> {
     cueLoad ??= deps.loadThinkingCue().catch((error) => {
       cueLoad = null;
@@ -269,6 +294,29 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       return null;
     }
     return sessions.get(state.snapshot.activeServerId) ?? null;
+  }
+
+  function acceptsVoiceEvents(serverId: string): boolean {
+    return (
+      state.snapshot.isVoiceMode &&
+      state.snapshot.activeServerId === serverId &&
+      state.snapshot.phase !== "starting" &&
+      state.snapshot.phase !== "stopping"
+    );
+  }
+
+  function confirmVoiceEngine(
+    session: RuntimeSessionState,
+    ack: VoiceModeAcknowledgement,
+    agentId: string,
+  ): void {
+    if (ack.agentId !== agentId) return;
+    // COMPAT(voiceModeEngine): added in v0.21.2, remove after 2027-06-13.
+    const legacyEngine = ack.hostSupportsRealtimeVoice === false ? "cascaded" : undefined;
+    const engine = ack.engine ?? legacyEngine;
+    if (!engine) return;
+    state.confirmedEngine = { session, agentId, engine };
+    state.isRealtimeEngine = engine === "realtime";
   }
 
   function decodeAudioChunk(base64: string): Uint8Array {
@@ -521,6 +569,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
   function resetToDisabledState(): void {
     state.transportReady = false;
+    state.confirmedEngine = null;
     state.isRealtimeEngine = false;
     state.turnInProgress = false;
     state.serverSpeechDetected = false;
@@ -552,38 +601,110 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     }));
   }
 
-  async function performLocalStop(): Promise<void> {
+  function enableVoice(session: RuntimeSessionState, agentId: string) {
+    const enabling = session.adapter.setVoiceMode(true, agentId);
+    session.enabling = enabling;
+    const clear = () => {
+      if (session.enabling === enabling) session.enabling = null;
+    };
+    void enabling.then(clear, clear);
+    return enabling;
+  }
+
+  function disableVoice(session: RuntimeSessionState) {
+    if (session.disabling) return session.disabling;
+    const send = () => session.adapter.setVoiceMode(false);
+    // An enable queued during reconnect can still reach the daemon before it acknowledges.
+    const disabling = session.enabling ? session.enabling.then(send, send) : send();
+    session.disabling = disabling;
+    const clear = () => {
+      if (session.disabling === disabling) session.disabling = null;
+    };
+    void disabling.then(clear, clear);
+    return disabling;
+  }
+
+  async function disablePreviousVoice(
+    previous: VoiceRuntimeSnapshot,
+    serverId: string,
+    agentId: string,
+  ): Promise<void> {
+    if (!previous.isVoiceMode || !previous.activeServerId) return;
+    if (previous.activeServerId === serverId && previous.activeAgentId === agentId) return;
+    const session = sessions.get(previous.activeServerId);
+    if (!session) return;
+    session.adapter.setAssistantAudioPlaying(false);
+    await disableVoice(session);
+  }
+
+  function stopLocalAudio(session: RuntimeSessionState | null): Promise<void> {
+    captureStart?.abort();
+    captureStart = null;
     stopCue();
     uploader.reset();
     resetPlaybackState();
+    state.serverSpeechDetected = false;
+    resetCaptureTelemetry();
     deps.engine.stop();
     deps.engine.clearQueue();
-    await deps.engine.stopCapture().catch(() => undefined);
-    await deps.deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
-    getActiveSession()?.adapter.setAssistantAudioPlaying(false);
-    resetToDisabledState();
+    session?.adapter.setAssistantAudioPlaying(false);
+
+    const stopCapture = deps.engine.stopCapture().catch(() => undefined);
+    const releaseWakeLock = () => deps.deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
+    const release = releaseWakeLock();
+    // Release again if activation was still pending. A newer start waits for that release.
+    const finalRelease = activatingKeepAwake
+      ? Promise.all([activatingKeepAwake, release]).then(releaseWakeLock)
+      : release;
+    audioCleanup = Promise.all([audioCleanup, stopCapture, finalRelease]).then(() => undefined);
+    return Promise.all([stopCapture, release]).then(() => undefined);
+  }
+
+  async function endVoice(
+    session: RuntimeSessionState | null,
+    disableHost: boolean,
+  ): Promise<void> {
+    const generation = ++state.generation;
+    state.confirmedEngine = null;
+    state.transportReady = false;
+    patchSnapshot({ phase: "stopping", isVoiceSwitching: true });
+    const localStop = stopLocalAudio(session);
+    try {
+      if (session && disableHost) await disableVoice(session);
+    } finally {
+      await localStop;
+      if (state.generation === generation) resetToDisabledState();
+    }
   }
 
   async function resyncVoiceMode(serverId: string): Promise<void> {
-    if (
-      !state.snapshot.isVoiceMode ||
-      state.snapshot.activeServerId !== serverId ||
-      !state.snapshot.activeAgentId
-    ) {
-      return;
-    }
+    const agentId = state.snapshot.activeAgentId;
+    if (!acceptsVoiceEvents(serverId) || !agentId) return;
 
     const activeSession = getActiveSession();
     if (!activeSession || !activeSession.connected) {
       return;
     }
 
-    patchSnapshot((prev) => ({ ...prev, isVoiceSwitching: true }));
+    const generation = state.generation;
+    const connectionGeneration = activeSession.connectionGeneration;
+    const isCurrent = () =>
+      state.generation === generation &&
+      getActiveSession() === activeSession &&
+      activeSession.connectionGeneration === connectionGeneration;
+    patchSnapshot({ isVoiceSwitching: true });
     try {
-      await activeSession.adapter.setVoiceMode(true, state.snapshot.activeAgentId);
+      const ack = await enableVoice(activeSession, agentId);
+      if (!isCurrent()) return;
+      confirmVoiceEngine(activeSession, ack, agentId);
       state.transportReady = true;
+      reconcileCue();
+    } catch (error) {
+      if (!isCurrent()) return;
+      await endVoice(activeSession, true).catch(() => undefined);
+      throw error;
     } finally {
-      patchSnapshot((prev) => ({ ...prev, isVoiceSwitching: false }));
+      if (isCurrent()) patchSnapshot({ isVoiceSwitching: false });
     }
   }
 
@@ -611,34 +732,51 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     registerSession(adapter) {
-      sessions.set(adapter.serverId, {
+      const session: RuntimeSessionState = {
         adapter,
         connected: true,
-      });
+        connectionGeneration: 0,
+        enabling: null,
+        disabling: null,
+      };
+      sessions.set(adapter.serverId, session);
 
       return () => {
+        if (sessions.get(adapter.serverId) !== session) return;
         const activeServerId = state.snapshot.activeServerId;
         sessions.delete(adapter.serverId);
         if (activeServerId === adapter.serverId) {
-          void performLocalStop();
+          void endVoice(session, false);
         }
       };
     },
 
     updateSessionConnection(serverId, connected) {
       const session = sessions.get(serverId);
-      if (!session) {
+      if (!session || session.connected === connected) {
         return;
       }
       session.connected = connected;
+      session.connectionGeneration += 1;
       if (state.snapshot.activeServerId !== serverId) {
         return;
       }
       if (!connected) {
+        state.confirmedEngine = null;
         state.transportReady = false;
+        if (state.snapshot.phase === "starting") {
+          void endVoice(session, true).catch(() => undefined);
+        } else if (acceptsVoiceEvents(serverId)) {
+          patchSnapshot({ isVoiceSwitching: false });
+        }
         return;
       }
-      void resyncVoiceMode(serverId);
+      void resyncVoiceMode(serverId).catch((error) => {
+        console.warn(
+          `[VoiceRuntime#${instanceId}] Failed to restore voice after reconnect:`,
+          error,
+        );
+      });
     },
 
     handleCapturePcm(chunk) {
@@ -670,11 +808,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     handleAudioOutput(serverId, payload) {
-      if (
-        serverId !== state.snapshot.activeServerId ||
-        !state.snapshot.isVoiceMode ||
-        !payload.isVoiceMode
-      ) {
+      if (!acceptsVoiceEvents(serverId) || !payload.isVoiceMode) {
         return;
       }
 
@@ -731,11 +865,11 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         throw new Error(unavailableMessage);
       }
 
-      const previousServerId = state.snapshot.activeServerId;
-      const previousAgentId = state.snapshot.activeAgentId;
-      const generation = state.generation + 1;
-      let enabledCurrentVoiceMode = false;
-      state.generation = generation;
+      const previous = state.snapshot;
+      const generation = ++state.generation;
+      const isCurrent = () => state.generation === generation && getActiveSession() === session;
+      let attemptedEnable = false;
+      state.confirmedEngine = null;
       state.transportReady = false;
       patchSnapshot((prev) => ({
         ...prev,
@@ -746,35 +880,44 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       }));
 
       try {
-        if (
-          state.snapshot.isVoiceMode &&
-          previousServerId &&
-          (previousServerId !== serverId || previousAgentId !== agentId)
-        ) {
-          const previousSession = sessions.get(previousServerId);
-          if (previousSession) {
-            previousSession.adapter.setAssistantAudioPlaying(false);
-            await previousSession.adapter.setVoiceMode(false);
-          }
-        }
-
-        await deps.activateKeepAwake(KEEP_AWAKE_TAG).catch((error) => {
-          console.warn("[VoiceRuntime] Failed to activate keep-awake:", error);
-        });
+        await disablePreviousVoice(previous, serverId, agentId);
 
         const voiceEngine = serverInfo?.features?.realtimeVoice
           ? await deps.getVoiceEngine(serverId).catch(() => null)
           : null;
-        state.isRealtimeEngine = voiceEngine === "realtime";
+        await audioCleanup;
+        if (!isCurrent()) return;
 
         await deps.engine.initialize();
-        await session.adapter.setVoiceMode(true, agentId);
-        enabledCurrentVoiceMode = true;
-        await deps.engine.startCapture();
-        if (state.generation !== generation) {
-          return;
-        }
+        await session.disabling?.catch(() => undefined);
+        if (!isCurrent()) return;
+        const connectionGeneration = session.connectionGeneration;
+        attemptedEnable = true;
+        const ack = await enableVoice(session, agentId);
+        if (!isCurrent()) return;
 
+        const capture = new AbortController();
+        captureStart = capture;
+        try {
+          await deps.engine.startCapture(capture.signal);
+        } finally {
+          if (captureStart === capture) captureStart = null;
+        }
+        if (!isCurrent()) return;
+
+        const activating = deps.activateKeepAwake(KEEP_AWAKE_TAG).catch((error) => {
+          console.warn("[VoiceRuntime] Failed to activate keep-awake:", error);
+        });
+        activatingKeepAwake = activating;
+        await activating;
+        if (activatingKeepAwake === activating) activatingKeepAwake = null;
+        if (!isCurrent()) return;
+
+        if (!session.connected || session.connectionGeneration !== connectionGeneration) {
+          throw new Error("Connection changed while starting voice mode");
+        }
+        state.isRealtimeEngine = voiceEngine === "realtime";
+        confirmVoiceEngine(session, ack, agentId);
         state.transportReady = true;
         state.turnInProgress = false;
         uploader.reset();
@@ -787,51 +930,19 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           isMuted: deps.engine.isMuted(),
         }));
       } catch (error) {
-        if (enabledCurrentVoiceMode) {
-          await session.adapter.setVoiceMode(false).catch(() => undefined);
-        }
-        await performLocalStop();
+        if (!isCurrent()) return;
+        await endVoice(session, attemptedEnable).catch(() => undefined);
         throw error;
       }
     },
 
-    async stopVoice() {
-      const activeSession = getActiveSession();
-      const generation = state.generation + 1;
-      state.generation = generation;
-      patchSnapshot((prev) => ({
-        ...prev,
-        isVoiceSwitching: true,
-        phase: "stopping",
-      }));
-
-      try {
-        stopCue();
-        uploader.reset();
-        state.transportReady = false;
-        resetPlaybackState();
-        deps.engine.stop();
-        deps.engine.clearQueue();
-        activeSession?.adapter.setAssistantAudioPlaying(false);
-        try {
-          if (activeSession) {
-            await activeSession.adapter.setVoiceMode(false);
-          }
-        } finally {
-          // An unreachable daemon must not keep the microphone or the screen wake lock held.
-          await deps.engine.stopCapture().catch(() => undefined);
-          await deps.deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
-        }
-      } finally {
-        if (state.generation === generation) {
-          resetToDisabledState();
-        }
-      }
+    stopVoice() {
+      return endVoice(getActiveSession(), true);
     },
 
     handleVoiceEndedByServer(serverId) {
       if (
-        !state.snapshot.isVoiceMode ||
+        (!state.snapshot.isVoiceMode && state.snapshot.phase !== "starting") ||
         state.snapshot.activeServerId !== serverId ||
         state.snapshot.phase === "stopping"
       ) {
@@ -880,17 +991,23 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       );
     },
 
-    shouldPlayVoiceAudio(serverId) {
+    shouldCancelAgentOnStop(serverId, agentId) {
+      const confirmed = state.confirmedEngine;
       return (
-        state.snapshot.isVoiceMode &&
-        state.snapshot.activeServerId === serverId &&
-        state.snapshot.phase !== "stopping" &&
-        state.snapshot.phase !== "disabled"
+        confirmed?.engine === "cascaded" &&
+        confirmed.session === getActiveSession() &&
+        confirmed.agentId === agentId &&
+        acceptsVoiceEvents(serverId) &&
+        state.snapshot.activeAgentId === agentId
       );
     },
 
+    shouldPlayVoiceAudio(serverId) {
+      return acceptsVoiceEvents(serverId);
+    },
+
     onAssistantAudioStarted(serverId) {
-      if (!state.snapshot.isVoiceMode || state.snapshot.activeServerId !== serverId) {
+      if (!acceptsVoiceEvents(serverId)) {
         return;
       }
       stopCue();
@@ -899,15 +1016,11 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     onAssistantAudioFinished(serverId) {
-      if (state.snapshot.activeServerId !== serverId) {
+      if (!acceptsVoiceEvents(serverId)) {
         return;
       }
 
       getActiveSession()?.adapter.setAssistantAudioPlaying(false);
-      if (!state.snapshot.isVoiceMode) {
-        return;
-      }
-
       if (state.turnInProgress) {
         patchSnapshot((prev) => ({ ...prev, phase: "waiting" }));
         reconcileCue();
@@ -919,7 +1032,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     onTranscriptionResult(serverId, text) {
-      if (serverId !== state.snapshot.activeServerId || !state.snapshot.isVoiceMode) {
+      if (!acceptsVoiceEvents(serverId)) {
         return;
       }
 
@@ -936,7 +1049,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     onServerSpeechStateChanged(serverId, isSpeaking) {
-      if (serverId !== state.snapshot.activeServerId || !state.snapshot.isVoiceMode) {
+      if (!acceptsVoiceEvents(serverId)) {
         return;
       }
 
@@ -962,11 +1075,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     onTurnEvent(serverId, agentId, eventType) {
-      if (
-        !state.snapshot.isVoiceMode ||
-        state.snapshot.activeServerId !== serverId ||
-        state.snapshot.activeAgentId !== agentId
-      ) {
+      if (!acceptsVoiceEvents(serverId) || state.snapshot.activeAgentId !== agentId) {
         return;
       }
 

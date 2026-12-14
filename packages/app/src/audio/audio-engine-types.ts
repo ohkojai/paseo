@@ -15,7 +15,7 @@ export interface AudioEngine {
   initialize(): Promise<void>;
   destroy(): Promise<void>;
 
-  startCapture(): Promise<void>;
+  startCapture(signal?: AbortSignal): Promise<void>;
   stopCapture(): Promise<void>;
   toggleMute(): boolean;
   isMuted(): boolean;

@@ -162,6 +162,26 @@ test("an engine destroyed while initializing does not keep the native engine", a
   expect(fake.hasEngine()).toBe(false);
 });
 
+test("a cancelled microphone permission wait cannot reactivate recording", async () => {
+  const fake = fakeTwoWayAudio();
+  const permission = Promise.withResolvers<{ granted: boolean }>();
+  fake.native.getMicrophonePermissionsAsync = () => permission.promise;
+  const voiceEngine = createNativeAudioEngine(deps(fake.native), recordingCallbacks);
+  const capture = new AbortController();
+
+  const starting = voiceEngine.startCapture(capture.signal);
+  capture.abort();
+  await voiceEngine.stopCapture();
+  permission.resolve({ granted: true });
+  await starting;
+
+  expect(fake.sessionActive()).toBe(false);
+  expect(fake.calls.initialize).toBe(0);
+  await voiceEngine.startCapture();
+  expect(fake.sessionActive()).toBe(true);
+  await voiceEngine.destroy();
+});
+
 test("a failed native recording start rejects with a platform-neutral error", async () => {
   const fake = fakeTwoWayAudio({ captureAvailable: false });
   const engine = createNativeAudioEngine(deps(fake.native), recordingCallbacks, {

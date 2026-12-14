@@ -8,6 +8,7 @@ import {
   AgentStreamEventPayloadSchema,
   AgentTimelineItemPayloadSchema,
   ServerInfoStatusPayloadSchema,
+  SetVoiceModeResponseMessageSchema,
   SessionOutboundMessageSchema,
   WSHelloMessageSchema,
   WorkspaceSetupSnapshotSchema,
@@ -921,6 +922,34 @@ test("server info carries the optional realtime voice feature flag", () => {
 
   expect(parse({ realtimeVoice: true }).features).toEqual({ realtimeVoice: true });
   expect(parse({ speechSettings: true }).features?.realtimeVoice).toBeUndefined();
+});
+
+test("voice enable acknowledgements carry the optional session engine across versions", () => {
+  const oldSchema = SetVoiceModeResponseMessageSchema.extend({
+    payload: SetVoiceModeResponseMessageSchema.shape.payload.pick({
+      requestId: true,
+      enabled: true,
+      agentId: true,
+      accepted: true,
+      error: true,
+    }),
+  });
+  const legacy = {
+    type: "set_voice_mode_response",
+    payload: {
+      requestId: "request-1",
+      enabled: true,
+      agentId: "agent-1",
+      accepted: true,
+      error: null,
+    },
+  };
+  expect(SetVoiceModeResponseMessageSchema.parse(legacy)).toEqual(legacy);
+  for (const engine of ["realtime", "cascaded"]) {
+    const current = { ...legacy, payload: { ...legacy.payload, engine } };
+    expect(SetVoiceModeResponseMessageSchema.parse(current)).toEqual(current);
+    expect(oldSchema.parse(current)).toEqual(legacy);
+  }
 });
 
 describe("provider metrics", () => {

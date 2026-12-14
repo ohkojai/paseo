@@ -100,11 +100,12 @@ export function createAudioEngine(
   }
 
   async function ensureCaptureContext(): Promise<AudioContext> {
-    if (refs.captureContext) {
-      if (refs.captureContext.state === "suspended") {
-        await refs.captureContext.resume().catch(() => undefined);
+    const existingContext = refs.captureContext;
+    if (existingContext) {
+      if (existingContext.state === "suspended") {
+        await existingContext.resume().catch(() => undefined);
       }
-      return refs.captureContext;
+      return existingContext;
     }
 
     const AudioContextCtor = getAudioContextCtor();
@@ -113,10 +114,10 @@ export function createAudioEngine(
     }
 
     const context = new AudioContextCtor();
+    refs.captureContext = context;
     if (context.state === "suspended") {
       await context.resume().catch(() => undefined);
     }
-    refs.captureContext = context;
     return context;
   }
 
@@ -166,6 +167,16 @@ export function createAudioEngine(
 
   const playback = createPlaybackQueue(playAudio);
 
+  function stopTracks(stream: MediaStream): void {
+    for (const track of stream.getTracks()) {
+      try {
+        track.stop();
+      } catch {
+        // Ignore best-effort teardown errors.
+      }
+    }
+  }
+
   async function stopCapture(): Promise<void> {
     refs.started = false;
 
@@ -178,13 +189,7 @@ export function createAudioEngine(
     }
 
     if (refs.stream) {
-      for (const track of refs.stream.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          // Ignore best-effort teardown errors.
-        }
-      }
+      stopTracks(refs.stream);
     }
 
     refs.stream = null;
@@ -217,8 +222,8 @@ export function createAudioEngine(
       }
     },
 
-    async startCapture() {
-      if (refs.started) {
+    async startCapture(signal) {
+      if (refs.started || signal?.aborted) {
         return;
       }
 
@@ -245,6 +250,7 @@ export function createAudioEngine(
 
       try {
         const context = await ensureCaptureContext();
+        if (signal?.aborted) return;
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             channelCount: 1,
@@ -253,6 +259,10 @@ export function createAudioEngine(
             autoGainControl: true,
           },
         });
+        if (signal?.aborted) {
+          stopTracks(stream);
+          return;
+        }
         const source = context.createMediaStreamSource(stream);
         const processor = context.createScriptProcessor(4096, 1, 1);
         const gain = context.createGain();
@@ -291,7 +301,7 @@ export function createAudioEngine(
         refs.processor = processor;
         refs.gain = gain;
       } catch (error) {
-        await stopCapture();
+        if (!signal?.aborted) await stopCapture();
         throw error;
       }
     },

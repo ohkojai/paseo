@@ -47,6 +47,7 @@ async function startDaemon(server: FakeLiveServer, options: { apiKey?: string } 
   const prompts: string[] = [];
   const steered: string[] = [];
   const systemPrompts: Array<string | undefined> = [];
+  const interrupt = vi.fn();
   let releaseTurn: () => void = () => undefined;
   const turnGate = new Promise<void>((resolve) => {
     releaseTurn = resolve;
@@ -59,6 +60,7 @@ async function startDaemon(server: FakeLiveServer, options: { apiKey?: string } 
         systemPrompts.push(config.systemPrompt);
       },
       beforeTurnComplete: () => turnGate,
+      onInterrupt: interrupt,
       steerActiveTurn: async (prompt) => {
         steered.push(promptText(prompt));
         return { status: "accepted" };
@@ -85,7 +87,7 @@ async function startDaemon(server: FakeLiveServer, options: { apiKey?: string } 
   const agent = await ctx.client.createAgent({ provider: "claude", cwd });
   const received: SessionOutboundMessage[] = [];
   cleanups.push(ctx.client.subscribeRawMessages((message) => received.push(message)));
-  return { ctx, agent, cwd, prompts, steered, systemPrompts, releaseTurn, received };
+  return { ctx, agent, cwd, prompts, steered, systemPrompts, interrupt, releaseTurn, received };
 }
 
 function activityLogs(received: SessionOutboundMessage[], type: string): string[] {
@@ -291,18 +293,83 @@ describe("live voice through the daemon", () => {
     await expect(ctx.client.setVoiceMode(true, agent.id)).rejects.toThrow(/realtime_auth_failed/);
   });
 
-  it("closes the vendor session when voice mode is turned off", async () => {
+  it.each(["disable", "disconnect"] as const)(
+    "preserves the active spoken turn after voice %s",
+    async (action) => {
+      const server = await startFakeServer();
+      cleanups.push(() => server.close());
+      const { ctx, agent, prompts, interrupt, releaseTurn } = await startDaemon(server);
+      const observer = new DaemonClient({ url: `ws://127.0.0.1:${ctx.daemon.port}/ws` });
+      cleanups.push(() => observer.close());
+      await observer.connect();
+      await observer.fetchAgents({ subscribe: {} });
+      await expect(ctx.client.setVoiceMode(true, agent.id)).resolves.toMatchObject({
+        accepted: true,
+        enabled: true,
+        agentId: agent.id,
+        engine: "realtime",
+      });
+      await server.nextClientEvent("session.start");
+      server.sendInputTranscript("Please run the tests", 0, 1500);
+      server.sendDelegationCreated("d1", 1600);
+      const before = await observer.waitForAgentUpsert(
+        agent.id,
+        (snapshot) => snapshot.status === "running" && snapshot.activeTurn != null,
+        WAIT.timeout,
+      );
+      expect(prompts.map((prompt) => unwrapVoiceRequest(prompt).text)).toEqual([
+        "Please run the tests",
+      ]);
+
+      if (action === "disable") {
+        await expect(ctx.client.setVoiceMode(false)).resolves.toMatchObject({
+          accepted: true,
+          enabled: false,
+        });
+        await ctx.client.audioPlayed("late-audio-ack");
+      } else {
+        await ctx.client.close();
+      }
+
+      await server.nextClientEvent("session.close");
+      await vi.waitFor(() => expect(server.isClientConnected()).toBe(false), WAIT);
+      const after = await observer.fetchAgent(agent.id);
+      expect(after?.agent).toMatchObject({ status: "running", activeTurn: before.activeTurn });
+      releaseTurn();
+      await expect(observer.waitForFinish(agent.id, WAIT.timeout)).resolves.toMatchObject({
+        status: "idle",
+        final: { id: agent.id, status: "idle", activeTurn: null, attentionReason: "finished" },
+        error: null,
+      });
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(server.upgradeRequests).toHaveLength(1);
+    },
+  );
+
+  it("keeps a pending permission after voice disable and still accepts explicit agent cancellation", async () => {
     const server = await startFakeServer();
     cleanups.push(() => server.close());
-    const { ctx, agent } = await startDaemon(server);
+    const { ctx, agent, interrupt } = await startDaemon(server);
     await ctx.client.setVoiceMode(true, agent.id);
     await server.nextClientEvent("session.start");
+    await ctx.client.sendMessage(agent.id, "run rm -f permission.txt");
+    await server.nextClientEvent("session.instructions.append");
+    const blocked = await ctx.client.fetchAgent(agent.id);
+    expect(blocked?.agent.pendingPermissions).toHaveLength(1);
 
-    const off = await ctx.client.setVoiceMode(false);
+    await ctx.client.setVoiceMode(false);
+    const afterDisable = await ctx.client.fetchAgent(agent.id);
+    expect(afterDisable?.agent.pendingPermissions).toEqual(blocked?.agent.pendingPermissions);
+    expect(interrupt).not.toHaveBeenCalled();
 
-    expect(off).toMatchObject({ accepted: true, enabled: false });
-    await server.nextClientEvent("session.close");
-    await vi.waitFor(() => expect(server.isClientConnected()).toBe(false), WAIT);
+    await ctx.client.cancelAgent(agent.id);
+    expect(interrupt).toHaveBeenCalledOnce();
+    const afterCancel = await ctx.client.fetchAgent(agent.id);
+    expect(afterCancel?.agent).toMatchObject({
+      status: "idle",
+      activeTurn: null,
+      pendingPermissions: [],
+    });
   });
 
   it("stops the first agent's session when voice moves to a second agent", async () => {

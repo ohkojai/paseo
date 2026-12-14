@@ -206,7 +206,14 @@ describe("VoiceSession with the realtime engine", () => {
     expect(engines[0].calls).toEqual(["start"]);
     expect(calls).toEqual([`load:${AGENT_A}`]);
     expect(responses(emitted)).toEqual([
-      { requestId: "req-1", enabled: true, agentId: AGENT_A, accepted: true, error: null },
+      {
+        requestId: "req-1",
+        enabled: true,
+        agentId: AGENT_A,
+        accepted: true,
+        error: null,
+        engine: "realtime",
+      },
     ]);
     expect(voice.isActiveForAgent(AGENT_A)).toBe(true);
     expect(voice.hasDemand).toBe(true);
@@ -536,7 +543,14 @@ describe("VoiceSession engine selection", () => {
       `reload:${AGENT_A}`,
     ]);
     expect(responses(emitted)).toEqual([
-      { requestId: "req-1", enabled: true, agentId: AGENT_A, accepted: true, error: null },
+      {
+        requestId: "req-1",
+        enabled: true,
+        agentId: AGENT_A,
+        accepted: true,
+        error: null,
+        engine: "cascaded",
+      },
     ]);
 
     await voice.cleanup();

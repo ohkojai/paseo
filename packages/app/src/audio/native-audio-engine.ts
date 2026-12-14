@@ -238,17 +238,18 @@ export function createNativeAudioEngine(
       }
     },
 
-    async startCapture() {
-      if (refs.captureActive) {
+    async startCapture(signal) {
+      if (refs.captureActive || signal?.aborted) {
         return;
       }
 
       await ensureMicrophonePermission();
+      if (signal?.aborted) return;
       await ensureInitialized();
       if (refs.destroyed) {
         throw new Error("Audio engine destroyed");
       }
-      if (refs.captureActive) {
+      if (refs.captureActive || signal?.aborted) {
         return;
       }
       const isRecording =

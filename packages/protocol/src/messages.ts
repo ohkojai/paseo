@@ -2770,6 +2770,7 @@ export const SetVoiceModeResponseMessageSchema = z.object({
     agentId: z.string().nullable(),
     accepted: z.boolean(),
     error: z.string().nullable(),
+    engine: z.enum(["cascaded", "realtime"]).optional(),
     reasonCode: z.string().optional(),
     retryable: z.boolean().optional(),
     missingModelIds: z.array(z.string()).optional(),

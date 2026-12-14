@@ -538,34 +538,34 @@ describe("resolveMessageInputEnterAction", () => {
 });
 
 describe("stopRealtimeVoice", () => {
-  it("keeps voice mode active when the running agent refuses cancellation", async () => {
-    const cancellationError = new Error("active run cancellation was not acknowledged");
-    const cancelAgent = vi.fn().mockRejectedValue(cancellationError);
+  it("ends voice while the agent is running without requesting cancellation", async () => {
+    const cancelAgent = vi.fn().mockResolvedValue(undefined);
     const stopVoice = vi.fn().mockResolvedValue(undefined);
 
-    await expect(
-      stopRealtimeVoice({
-        voice: { stopVoice },
-        isRealtimeVoiceForCurrentAgent: true,
-        isAgentRunning: true,
-        client: { cancelAgent },
-        voiceAgentId: "agent-1",
-      }),
-    ).rejects.toBe(cancellationError);
+    await stopRealtimeVoice({
+      voice: { stopVoice, isVoiceModeForAgent: () => true, shouldCancelAgentOnStop: () => false },
+      isAgentRunning: true,
+      client: { cancelAgent },
+      voiceAgentId: "agent-1",
+      voiceServerId: "host-1",
+    });
 
-    expect(stopVoice).not.toHaveBeenCalled();
+    expect(cancelAgent).not.toHaveBeenCalled();
+    expect(stopVoice).toHaveBeenCalledOnce();
   });
 
-  it("stops voice mode after the running agent acknowledges cancellation", async () => {
+  it("stops cascaded voice after the running agent acknowledges cancellation", async () => {
     const calls: string[] = [];
 
     await stopRealtimeVoice({
       voice: {
+        isVoiceModeForAgent: () => true,
         stopVoice: async () => {
           calls.push("stop voice");
         },
+        shouldCancelAgentOnStop: (serverId, agentId) =>
+          serverId === "host-1" && agentId === "agent-1",
       },
-      isRealtimeVoiceForCurrentAgent: true,
       isAgentRunning: true,
       client: {
         cancelAgent: async () => {
@@ -573,9 +573,28 @@ describe("stopRealtimeVoice", () => {
         },
       },
       voiceAgentId: "agent-1",
+      voiceServerId: "host-1",
     });
 
     expect(calls).toEqual(["cancel agent", "stop voice"]);
+  });
+
+  it("keeps cascaded voice active when the running agent refuses cancellation", async () => {
+    const cancellationError = new Error("active run cancellation was not acknowledged");
+    const cancelAgent = vi.fn().mockRejectedValue(cancellationError);
+    const stopVoice = vi.fn().mockResolvedValue(undefined);
+
+    await expect(
+      stopRealtimeVoice({
+        voice: { stopVoice, isVoiceModeForAgent: () => true, shouldCancelAgentOnStop: () => true },
+        isAgentRunning: true,
+        client: { cancelAgent },
+        voiceAgentId: "agent-1",
+        voiceServerId: "host-1",
+      }),
+    ).rejects.toBe(cancellationError);
+
+    expect(stopVoice).not.toHaveBeenCalled();
   });
 });
 

@@ -1778,10 +1778,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       try {
         await stopRealtimeVoice({
           voice,
-          isRealtimeVoiceForCurrentAgent,
           isAgentRunning,
           client,
           voiceAgentId,
+          voiceServerId,
         });
       } catch (error) {
         console.error("[MessageInput] Failed to stop realtime voice", error);
@@ -1790,7 +1790,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           toast.error(message);
         }
       }
-    }, [client, isAgentRunning, isRealtimeVoiceForCurrentAgent, toast, voice, voiceAgentId]);
+    }, [client, isAgentRunning, toast, voice, voiceAgentId, voiceServerId]);
 
     const handleToggleRealtimeVoiceShortcut = useCallback(() => {
       toggleRealtimeVoiceImpl({

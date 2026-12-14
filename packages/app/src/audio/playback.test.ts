@@ -116,7 +116,10 @@ test("ending the voice waiting cue leaves a plugin's active audio playing", asyn
   });
   runtime.registerSession({
     serverId: "host",
-    setVoiceMode: async () => {},
+    setVoiceMode: async (_enabled, agentId) => ({
+      agentId: agentId ?? null,
+      hostSupportsRealtimeVoice: false,
+    }),
     sendVoiceAudioChunk: async () => {},
     audioPlayed: async () => {},
     abortRequest: async () => {},

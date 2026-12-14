@@ -218,13 +218,22 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   );
 
   useEffect(() => {
-    const unregister = voiceRuntime?.registerSession({
+    if (!voiceRuntime) return;
+    const unregister = voiceRuntime.registerSession({
       serverId,
       setVoiceMode: async (enabled, agentId) => {
         if (!client) {
           throw new Error(t("common.errors.daemonUnavailable"));
         }
-        await client.setVoiceMode(enabled, agentId);
+        const response = await client.setVoiceMode(enabled, agentId);
+        const serverInfo = client.getLastServerInfoMessage();
+        return {
+          agentId: response.agentId,
+          engine: response.engine,
+          hostSupportsRealtimeVoice: serverInfo
+            ? serverInfo.features?.realtimeVoice === true
+            : null,
+        };
       },
       sendVoiceAudioChunk: async (audioData, mimeType) => {
         if (!client) {
@@ -248,12 +257,15 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         setIsPlayingAudio(serverId, isPlaying);
       },
     });
-    return () => unregister?.();
+    const unsubscribe = client?.subscribeConnectionStatus(({ status }) => {
+      voiceRuntime.updateSessionConnection(serverId, status === "connected");
+    });
+    if (!client) voiceRuntime.updateSessionConnection(serverId, false);
+    return () => {
+      unsubscribe?.();
+      unregister();
+    };
   }, [client, serverId, setIsPlayingAudio, t, voiceRuntime]);
-
-  useEffect(() => {
-    voiceRuntime?.updateSessionConnection(serverId, isConnected);
-  }, [isConnected, serverId, voiceRuntime]);
 
   // If the client drops mid-initialization, clear pending flags
   useEffect(() => {

@@ -2,6 +2,7 @@ import type { SendShortcut } from "@/hooks/use-settings";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
+import type { VoiceRuntime } from "@/voice/voice-runtime";
 
 export type SendBehavior = ActiveTurnBehavior | "queue";
 
@@ -44,11 +45,11 @@ export function resolveComposerSurfacePresentation(
 }
 
 interface StopRealtimeVoiceContext {
-  voice: { stopVoice: () => Promise<unknown> } | null | undefined;
-  isRealtimeVoiceForCurrentAgent: boolean;
+  voice: Pick<VoiceRuntime, "isVoiceModeForAgent" | "stopVoice" | "shouldCancelAgentOnStop"> | null;
   isAgentRunning: boolean;
   client: { cancelAgent: (agentId: string) => Promise<unknown> } | null;
   voiceAgentId: string | undefined;
+  voiceServerId: string | undefined;
 }
 
 interface SendActionContext {
@@ -238,16 +239,18 @@ export function runMessageInputKeyboardAction(
 }
 
 export async function stopRealtimeVoice(ctx: StopRealtimeVoiceContext): Promise<void> {
-  if (!ctx.voice || !ctx.isRealtimeVoiceForCurrentAgent) return;
+  const { voice, voiceServerId, voiceAgentId } = ctx;
+  if (!voice || !voiceServerId || !voiceAgentId) return;
+  if (!voice.isVoiceModeForAgent(voiceServerId, voiceAgentId)) return;
 
-  if (ctx.isAgentRunning) {
-    if (!ctx.client || !ctx.voiceAgentId) {
+  if (ctx.isAgentRunning && voice.shouldCancelAgentOnStop(voiceServerId, voiceAgentId)) {
+    if (!ctx.client) {
       throw new Error("Cannot stop the running voice agent while the host is unavailable");
     }
-    await ctx.client.cancelAgent(ctx.voiceAgentId);
+    await ctx.client.cancelAgent(voiceAgentId);
   }
 
-  await ctx.voice.stopVoice();
+  if (voice.isVoiceModeForAgent(voiceServerId, voiceAgentId)) await voice.stopVoice();
 }
 
 /**

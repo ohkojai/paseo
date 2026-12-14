@@ -4,6 +4,7 @@ import type { AudioEngine } from "@/audio";
 import { createVoiceRuntime, type VoiceSessionAdapter } from "@/voice/voice-runtime";
 import { loadThinkingCue } from "@/voice/thinking-cue";
 import { REALTIME_VOICE_VAD_CONFIG } from "@/voice/realtime-voice-config";
+import { stopRealtimeVoice } from "@/composer/input/state";
 
 const CUE_MIME_TYPE = "audio/pcm;rate=16000;bits=16";
 const THINKING_TONE_MIN_SILENCE_MS = 1500;
@@ -31,7 +32,10 @@ function createAudioEngineMock(): AudioEngine {
 function createSessionAdapter(serverId = "server-1"): VoiceSessionAdapter {
   return {
     serverId,
-    setVoiceMode: vi.fn().mockResolvedValue(undefined),
+    setVoiceMode: vi.fn(async (_enabled, agentId) => ({
+      agentId: agentId ?? null,
+      hostSupportsRealtimeVoice: true,
+    })),
     sendVoiceAudioChunk: vi.fn().mockResolvedValue(undefined),
     audioPlayed: vi.fn().mockResolvedValue(undefined),
     abortRequest: vi.fn().mockResolvedValue(undefined),
@@ -79,6 +83,7 @@ function createRuntime(options?: {
   thinkingToneEnabled?: boolean;
 }) {
   const engine = options?.engine ?? createAudioEngineMock();
+  const activateKeepAwake = vi.fn().mockResolvedValue(undefined);
   const deactivateKeepAwake = vi.fn().mockResolvedValue(undefined);
   const runtime = createVoiceRuntime({
     engine,
@@ -90,12 +95,12 @@ function createRuntime(options?: {
       return options?.voiceEngine ?? null;
     },
     isThinkingToneEnabled: () => options?.thinkingToneEnabled ?? false,
-    activateKeepAwake: vi.fn().mockResolvedValue(undefined),
+    activateKeepAwake,
     deactivateKeepAwake,
     loadThinkingCue: loadPreloadedCue,
   });
 
-  return { runtime, engine, deactivateKeepAwake };
+  return { runtime, engine, activateKeepAwake, deactivateKeepAwake };
 }
 
 describe("voice runtime", () => {
@@ -608,11 +613,33 @@ describe("voice runtime", () => {
 
   it("authoritatively stops and suppresses later voice audio", async () => {
     const adapter = createSessionAdapter();
-    const { runtime, engine } = createRuntime();
+    const { runtime, engine, deactivateKeepAwake } = createRuntime();
     runtime.registerSession(adapter);
 
     await runtime.startVoice("server-1", "agent-1");
-    await runtime.stopVoice();
+    const disable =
+      Promise.withResolvers<Awaited<ReturnType<VoiceSessionAdapter["setVoiceMode"]>>>();
+    vi.mocked(adapter.setVoiceMode).mockReturnValueOnce(disable.promise);
+    const stopping = runtime.stopVoice();
+
+    runtime.onTurnEvent("server-1", "agent-1", "turn_completed");
+    runtime.onTranscriptionResult("server-1", "late transcript");
+    runtime.onServerSpeechStateChanged("server-1", true);
+    runtime.handleAudioOutput(
+      "server-1",
+      createAudioPayload({ id: "late", groupId: "late", chunkIndex: 0, isLastChunk: true }),
+    );
+    runtime.updateSessionConnection("server-1", false);
+    runtime.updateSessionConnection("server-1", true);
+
+    expect(runtime.getSnapshot().phase).toBe("stopping");
+    expect(engine.play).not.toHaveBeenCalled();
+    expect(engine.stopCapture).toHaveBeenCalledOnce();
+    expect(deactivateKeepAwake).toHaveBeenCalledOnce();
+    expect(adapter.setVoiceMode).toHaveBeenCalledTimes(2);
+
+    disable.resolve({ agentId: null, hostSupportsRealtimeVoice: true });
+    await stopping;
 
     expect(adapter.setVoiceMode).toHaveBeenLastCalledWith(false);
     expect(engine.stopCapture).toHaveBeenCalled();
@@ -658,6 +685,119 @@ describe("voice runtime", () => {
     );
   });
 
+  it("ends a start whose enable acknowledgement arrives after reconnect without enabling twice", async () => {
+    const adapter = createSessionAdapter();
+    const { runtime, engine } = createRuntime();
+    const enable =
+      Promise.withResolvers<Awaited<ReturnType<VoiceSessionAdapter["setVoiceMode"]>>>();
+    vi.mocked(adapter.setVoiceMode).mockReturnValueOnce(enable.promise);
+    runtime.registerSession(adapter);
+
+    const starting = runtime.startVoice("server-1", "agent-1");
+    await vi.waitFor(() => expect(adapter.setVoiceMode).toHaveBeenCalledWith(true, "agent-1"));
+    runtime.updateSessionConnection("server-1", false);
+    runtime.updateSessionConnection("server-1", true);
+    expect(runtime.getSnapshot().phase).toBe("stopping");
+    expect(adapter.setVoiceMode).toHaveBeenCalledTimes(1);
+    enable.resolve({ agentId: "agent-1", engine: "realtime", hostSupportsRealtimeVoice: true });
+
+    await starting;
+    await vi.waitFor(() => expect(runtime.getSnapshot().phase).toBe("disabled"));
+    expect(vi.mocked(adapter.setVoiceMode).mock.calls).toEqual([[true, "agent-1"], [false]]);
+    expect(engine.startCapture).not.toHaveBeenCalled();
+  });
+
+  it("does not resync a switch in progress after a late turn event and reconnect", async () => {
+    const adapter = createSessionAdapter();
+    const { runtime } = createRuntime();
+    runtime.registerSession(adapter);
+    await runtime.startVoice("server-1", "agent-1");
+    const switching =
+      Promise.withResolvers<Awaited<ReturnType<VoiceSessionAdapter["setVoiceMode"]>>>();
+    vi.mocked(adapter.setVoiceMode)
+      .mockResolvedValueOnce({ agentId: null, hostSupportsRealtimeVoice: true })
+      .mockReturnValueOnce(switching.promise);
+
+    const starting = runtime.startVoice("server-1", "agent-2");
+    await vi.waitFor(() => expect(adapter.setVoiceMode).toHaveBeenCalledWith(true, "agent-2"));
+    runtime.onTurnEvent("server-1", "agent-2", "turn_started");
+    runtime.updateSessionConnection("server-1", false);
+    runtime.updateSessionConnection("server-1", true);
+    expect(runtime.getSnapshot().phase).toBe("stopping");
+    expect(adapter.setVoiceMode).toHaveBeenCalledTimes(3);
+    switching.resolve({ agentId: "agent-2", engine: "realtime", hostSupportsRealtimeVoice: true });
+
+    await starting;
+    await vi.waitFor(() => expect(runtime.getSnapshot().phase).toBe("disabled"));
+    expect(vi.mocked(adapter.setVoiceMode).mock.calls).toEqual([
+      [true, "agent-1"],
+      [false],
+      [true, "agent-2"],
+      [false],
+    ]);
+  });
+
+  it.each(["disconnect", "host end"])(
+    "keeps a newer start running when capture finishes after %s",
+    async (end) => {
+      const adapter = createSessionAdapter();
+      const { runtime, engine, activateKeepAwake } = createRuntime();
+      const firstCapture = Promise.withResolvers<void>();
+      vi.mocked(engine.startCapture).mockReturnValueOnce(firstCapture.promise);
+      runtime.registerSession(adapter);
+
+      const starting = runtime.startVoice("server-1", "agent-1");
+      await vi.waitFor(() => expect(engine.startCapture).toHaveBeenCalledOnce());
+      if (end === "disconnect") {
+        runtime.updateSessionConnection("server-1", false);
+        runtime.updateSessionConnection("server-1", true);
+      } else {
+        expect(runtime.handleVoiceEndedByServer("server-1")).toBe(true);
+      }
+      await vi.waitFor(() => expect(runtime.getSnapshot().phase).toBe("disabled"));
+
+      const firstSignal = vi.mocked(engine.startCapture).mock.calls[0][0];
+      expect(firstSignal?.aborted).toBe(true);
+      expect(engine.stopCapture).toHaveBeenCalledOnce();
+      expect(activateKeepAwake).not.toHaveBeenCalled();
+      await runtime.startVoice("server-1", "agent-2");
+      firstCapture.resolve();
+      await starting;
+
+      expect(runtime.getSnapshot()).toMatchObject({ phase: "listening", activeAgentId: "agent-2" });
+      expect(engine.stopCapture).toHaveBeenCalledOnce();
+      expect(activateKeepAwake).toHaveBeenCalledOnce();
+      expect(vi.mocked(adapter.setVoiceMode).mock.calls).toEqual([
+        [true, "agent-1"],
+        [false],
+        [true, "agent-2"],
+      ]);
+    },
+  );
+
+  it("releases a late wake lock before acquiring it for a newer start", async () => {
+    const adapter = createSessionAdapter();
+    const { runtime, activateKeepAwake, deactivateKeepAwake } = createRuntime();
+    const wake = Promise.withResolvers<void>();
+    activateKeepAwake.mockReturnValueOnce(wake.promise);
+    runtime.registerSession(adapter);
+
+    const starting = runtime.startVoice("server-1", "agent-1");
+    await vi.waitFor(() => expect(activateKeepAwake).toHaveBeenCalledOnce());
+    await runtime.stopVoice();
+    expect(deactivateKeepAwake).toHaveBeenCalledOnce();
+    const next = runtime.startVoice("server-1", "agent-2");
+    wake.resolve();
+    await Promise.all([starting, next]);
+
+    expect(deactivateKeepAwake).toHaveBeenCalledTimes(2);
+    expect(activateKeepAwake).toHaveBeenCalledTimes(2);
+    expect(deactivateKeepAwake.mock.invocationCallOrder[1]).toBeLessThan(
+      activateKeepAwake.mock.invocationCallOrder[1],
+    );
+    expect(runtime.getSnapshot()).toMatchObject({ phase: "listening", activeAgentId: "agent-2" });
+  });
+
   it("resyncs voice mode after connection recovers", async () => {
     const adapter = createSessionAdapter();
     const { runtime } = createRuntime();
@@ -671,6 +811,113 @@ describe("voice runtime", () => {
     await Promise.resolve();
 
     expect(adapter.setVoiceMode).toHaveBeenCalledWith(true, "agent-1");
+  });
+
+  it("releases local audio resources and clears the engine policy when reconnect fails", async () => {
+    const adapter = createSessionAdapter();
+    const { runtime, engine, deactivateKeepAwake } = createRuntime();
+    vi.mocked(adapter.setVoiceMode).mockResolvedValueOnce({
+      agentId: "agent-1",
+      engine: "cascaded",
+      hostSupportsRealtimeVoice: true,
+    });
+    runtime.registerSession(adapter);
+    await runtime.startVoice("server-1", "agent-1");
+    expect(runtime.shouldCancelAgentOnStop("server-1", "agent-1")).toBe(true);
+    const disable =
+      Promise.withResolvers<Awaited<ReturnType<VoiceSessionAdapter["setVoiceMode"]>>>();
+    vi.mocked(adapter.setVoiceMode)
+      .mockRejectedValueOnce(new Error("reconnect refused"))
+      .mockReturnValueOnce(disable.promise);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      runtime.updateSessionConnection("server-1", false);
+      runtime.updateSessionConnection("server-1", true);
+      await vi.waitFor(() => expect(engine.stopCapture).toHaveBeenCalledOnce());
+
+      expect(deactivateKeepAwake).toHaveBeenCalledOnce();
+      expect(runtime.shouldCancelAgentOnStop("server-1", "agent-1")).toBe(false);
+      expect(runtime.getSnapshot().phase).toBe("stopping");
+      disable.resolve({ agentId: null, hostSupportsRealtimeVoice: true });
+      await vi.waitFor(() => expect(runtime.getSnapshot().phase).toBe("disabled"));
+      expect(warn).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each([
+    { host: "current production daemon", engine: undefined, supportsRealtime: true, cancel: false },
+    { host: "realtime session", engine: "realtime", supportsRealtime: true, cancel: false },
+    { host: "cascaded session", engine: "cascaded", supportsRealtime: true, cancel: true },
+    { host: "legacy cascaded daemon", engine: undefined, supportsRealtime: false, cancel: true },
+    { host: "unidentified daemon", engine: undefined, supportsRealtime: null, cancel: false },
+  ] as const)("stops voice with the expected cancellation policy for a $host", async (fixture) => {
+    const adapter = createSessionAdapter();
+    const { runtime } = createRuntime({ voiceEngine: new Error("daemon.read denied") });
+    vi.mocked(adapter.setVoiceMode).mockResolvedValueOnce({
+      agentId: "agent-1",
+      engine: fixture.engine,
+      hostSupportsRealtimeVoice: fixture.supportsRealtime,
+    });
+    const cancelAgent = vi.fn().mockResolvedValue(undefined);
+    runtime.registerSession(adapter);
+    await runtime.startVoice("server-1", "agent-1");
+
+    await stopRealtimeVoice({
+      voice: runtime,
+      isAgentRunning: true,
+      client: { cancelAgent },
+      voiceAgentId: "agent-1",
+      voiceServerId: "server-1",
+    });
+
+    expect(cancelAgent.mock.calls).toEqual(fixture.cancel ? [["agent-1"]] : []);
+    expect(adapter.setVoiceMode).toHaveBeenLastCalledWith(false);
+  });
+
+  it("replaces the engine policy on reconnect and ignores another agent or host", async () => {
+    const adapter = createSessionAdapter();
+    const { runtime } = createRuntime();
+    const firstReconnect =
+      Promise.withResolvers<Awaited<ReturnType<VoiceSessionAdapter["setVoiceMode"]>>>();
+    const secondReconnect =
+      Promise.withResolvers<Awaited<ReturnType<VoiceSessionAdapter["setVoiceMode"]>>>();
+    vi.mocked(adapter.setVoiceMode)
+      .mockResolvedValueOnce({
+        agentId: "agent-1",
+        engine: "cascaded",
+        hostSupportsRealtimeVoice: true,
+      })
+      .mockReturnValueOnce(firstReconnect.promise)
+      .mockReturnValueOnce(secondReconnect.promise);
+    runtime.registerSession(adapter);
+    await runtime.startVoice("server-1", "agent-1");
+    expect(runtime.shouldCancelAgentOnStop("server-1", "agent-1")).toBe(true);
+    expect(runtime.shouldCancelAgentOnStop("server-2", "agent-1")).toBe(false);
+    expect(runtime.shouldCancelAgentOnStop("server-1", "agent-2")).toBe(false);
+
+    runtime.updateSessionConnection("server-1", false);
+    expect(runtime.shouldCancelAgentOnStop("server-1", "agent-1")).toBe(false);
+    runtime.updateSessionConnection("server-1", true);
+    expect(runtime.shouldCancelAgentOnStop("server-1", "agent-1")).toBe(false);
+    runtime.updateSessionConnection("server-1", false);
+    runtime.updateSessionConnection("server-1", true);
+    secondReconnect.resolve({
+      agentId: "agent-1",
+      engine: "realtime",
+      hostSupportsRealtimeVoice: true,
+    });
+    await secondReconnect.promise;
+    firstReconnect.resolve({
+      agentId: "agent-1",
+      engine: "cascaded",
+      hostSupportsRealtimeVoice: true,
+    });
+    await firstReconnect.promise;
+
+    expect(runtime.getSnapshot().isVoiceSwitching).toBe(false);
+    expect(runtime.shouldCancelAgentOnStop("server-1", "agent-1")).toBe(false);
   });
 
   it("does not emit when the snapshot is unchanged", async () => {

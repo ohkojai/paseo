@@ -526,6 +526,7 @@ export class VoiceSession {
               agentId: this.voiceModeAgentId,
               accepted: true,
               error: null,
+              engine: "cascaded",
             },
           });
         }
@@ -627,7 +628,14 @@ export class VoiceSession {
     if (requestId) {
       this.emit({
         type: "set_voice_mode_response",
-        payload: { requestId, enabled: true, agentId, accepted: true, error: null },
+        payload: {
+          requestId,
+          enabled: true,
+          agentId,
+          accepted: true,
+          error: null,
+          engine: "realtime",
+        },
       });
     }
   }
