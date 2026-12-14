@@ -34,6 +34,7 @@ interface VoiceContextValue extends VoiceRuntimeSnapshot {
 const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
   phase: "disabled",
   isVoiceMode: false,
+  isRealtimeVoiceLive: false,
   isVoiceSwitching: false,
   isMuted: false,
   activeServerId: null,

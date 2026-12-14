@@ -181,11 +181,13 @@ export const zhCN: TranslationResources = {
       voiceMode: "语音模式",
       unmuteVoiceMode: "取消静音语音模式",
       muteVoiceMode: "静音语音模式",
+      stopVoice: "停止语音",
       stopDictation: "停止听写",
       startDictation: "开始听写",
       unmuteVoice: "取消静音",
       muteVoice: "静音",
       dictation: "听写",
+      finishDictationBeforeVoice: "请先完成听写，再启动语音模式",
       interruptBeforeVoice: "启动语音模式前请先中断 Agent",
     },
     queue: {

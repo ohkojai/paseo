@@ -182,11 +182,13 @@ export const ptBR: TranslationResources = {
       voiceMode: "Modo de voz",
       unmuteVoiceMode: "Ativar som do modo de voz",
       muteVoiceMode: "Silenciar modo de voz",
+      stopVoice: "Parar voz",
       stopDictation: "Parar ditado",
       startDictation: "Iniciar ditado",
       unmuteVoice: "Ativar som da voz",
       muteVoice: "Silenciar voz",
       dictation: "Ditado",
+      finishDictationBeforeVoice: "Conclua o ditado antes de iniciar o modo de voz",
       interruptBeforeVoice: "Interrompa o agente antes de iniciar o modo de voz",
     },
     queue: {

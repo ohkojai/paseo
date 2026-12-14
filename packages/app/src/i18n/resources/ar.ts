@@ -181,11 +181,13 @@ export const ar: TranslationResources = {
       voiceMode: "وضع الصوت",
       unmuteVoiceMode: "إلغاء كتم وضع الصوت",
       muteVoiceMode: "وضع كتم الصوت",
+      stopVoice: "إيقاف الصوت",
       stopDictation: "توقف عن الإملاء",
       startDictation: "بدء الإملاء",
       unmuteVoice: "إلغاء كتم الصوت",
       muteVoice: "كتم الصوت",
       dictation: "الإملاء",
+      finishDictationBeforeVoice: "أنه الإملاء قبل بدء وضع الصوت",
       interruptBeforeVoice: "قم بمقاطعة الوكيل قبل بدء الوضع الصوتي",
     },
     queue: {

@@ -13,6 +13,7 @@ import { VolumeMeter } from "./volume-meter";
 interface RealtimeVoiceOverlayProps {
   isMuted: boolean;
   isSwitching: boolean;
+  isChangingAgent: boolean;
   onToggleMute: () => void;
   onStop: () => void;
 }
@@ -23,6 +24,7 @@ const OVERLAY_VERTICAL_PADDING = (FOOTER_HEIGHT - OVERLAY_BUTTON_SIZE) / 2;
 export function RealtimeVoiceOverlay({
   isMuted,
   isSwitching,
+  isChangingAgent,
   onToggleMute,
   onStop,
 }: RealtimeVoiceOverlayProps) {
@@ -74,7 +76,9 @@ export function RealtimeVoiceOverlay({
           onPress={onStop}
           disabled={isSwitching}
           accessibilityRole="button"
-          accessibilityLabel={t("realtimeVoice.actions.stop")}
+          accessibilityLabel={t(
+            isChangingAgent ? "composer.voice.stopVoice" : "realtimeVoice.actions.stop",
+          )}
           style={stopButtonStyle}
         >
           {isSwitching ? (

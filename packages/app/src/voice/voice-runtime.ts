@@ -41,6 +41,7 @@ export type VoiceRuntimePhase =
 export interface VoiceRuntimeSnapshot {
   phase: VoiceRuntimePhase;
   isVoiceMode: boolean;
+  isRealtimeVoiceLive: boolean;
   isVoiceSwitching: boolean;
   isMuted: boolean;
   activeServerId: string | null;
@@ -147,6 +148,7 @@ interface CueState {
 const INITIAL_SNAPSHOT: VoiceRuntimeSnapshot = {
   phase: "disabled",
   isVoiceMode: false,
+  isRealtimeVoiceLive: false,
   isVoiceSwitching: false,
   isMuted: false,
   activeServerId: null,
@@ -165,6 +167,7 @@ function snapshotsEqual(left: VoiceRuntimeSnapshot, right: VoiceRuntimeSnapshot)
   return (
     left.phase === right.phase &&
     left.isVoiceMode === right.isVoiceMode &&
+    left.isRealtimeVoiceLive === right.isRealtimeVoiceLive &&
     left.isVoiceSwitching === right.isVoiceSwitching &&
     left.isMuted === right.isMuted &&
     left.activeServerId === right.activeServerId &&
@@ -309,14 +312,19 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     session: RuntimeSessionState,
     ack: VoiceModeAcknowledgement,
     agentId: string,
-  ): void {
+  ): boolean | undefined {
     if (ack.agentId !== agentId) return;
     // COMPAT(voiceModeEngine): added in v0.21.2, remove after 2027-06-13.
     const legacyEngine = ack.hostSupportsRealtimeVoice === false ? "cascaded" : undefined;
     const engine = ack.engine ?? legacyEngine;
-    if (!engine) return;
+    // A capable host without an engine acknowledgement can still identify the display.
+    // COMPAT(voiceModeEngine): added in v0.21.2, remove after 2027-06-13.
+    if (!engine) {
+      return ack.hostSupportsRealtimeVoice === true && state.isRealtimeEngine ? true : undefined;
+    }
     state.confirmedEngine = { session, agentId, engine };
     state.isRealtimeEngine = engine === "realtime";
+    return state.isRealtimeEngine;
   }
 
   function decodeAudioChunk(base64: string): Uint8Array {
@@ -696,7 +704,8 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     try {
       const ack = await enableVoice(activeSession, agentId);
       if (!isCurrent()) return;
-      confirmVoiceEngine(activeSession, ack, agentId);
+      const isRealtimeVoiceLive = confirmVoiceEngine(activeSession, ack, agentId);
+      if (isRealtimeVoiceLive !== undefined) patchSnapshot({ isRealtimeVoiceLive });
       state.transportReady = true;
       reconcileCue();
     } catch (error) {
@@ -917,7 +926,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           throw new Error("Connection changed while starting voice mode");
         }
         state.isRealtimeEngine = voiceEngine === "realtime";
-        confirmVoiceEngine(session, ack, agentId);
+        const isRealtimeVoiceLive = confirmVoiceEngine(session, ack, agentId);
         state.transportReady = true;
         state.turnInProgress = false;
         uploader.reset();
@@ -925,6 +934,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         patchSnapshot((prev) => ({
           ...prev,
           isVoiceMode: true,
+          isRealtimeVoiceLive: isRealtimeVoiceLive === true,
           isVoiceSwitching: false,
           phase: "listening",
           isMuted: deps.engine.isMuted(),

@@ -181,11 +181,13 @@ export const ko: TranslationResources = {
       voiceMode: "음성 모드",
       unmuteVoiceMode: "음성 모드 음소거 해제",
       muteVoiceMode: "음성 모드 음소거",
+      stopVoice: "음성 중지",
       stopDictation: "받아쓰기 중지",
       startDictation: "받아쓰기 시작",
       unmuteVoice: "음성 음소거 해제",
       muteVoice: "음성 음소거",
       dictation: "받아쓰기",
+      finishDictationBeforeVoice: "음성 모드를 시작하기 전에 받아쓰기를 완료하세요",
       interruptBeforeVoice: "음성 모드를 시작하기 전에 에이전트를 중단하세요",
     },
     queue: {

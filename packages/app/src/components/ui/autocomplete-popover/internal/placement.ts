@@ -18,6 +18,7 @@ export interface PopoverFrameProps {
   anchorRef: AnimatedRef<View>;
   /** Taken asynchronously; the frame follows the anchor's live size between measurements. */
   anchorAtRest: AnchorAtRest;
+  anchorTopOffset: number;
   reservedLift: DerivedValue<number>;
   children: ReactNode;
 }

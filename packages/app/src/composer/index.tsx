@@ -100,7 +100,7 @@ import {
   type MessageInputRef,
 } from "./input/input";
 import type { ImageAttachment, MessagePayload, TextReplacement } from "./types";
-import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 import type { DraftCommandTarget } from "@/agent-commands";
 import { normalizePickedImageAssets } from "@/hooks/image-attachment-picker";
 import { focusWithRetries } from "@/utils/web-focus";
@@ -145,7 +145,9 @@ import {
 import { resolveAgentControlsMode } from "@/composer/agent-controls/mode";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { useIsInputLive } from "./input/use-input-live";
-import type { MessageInputKeyboardActionKind } from "./input/state";
+import { LiveVoiceRow } from "./input/live-voice-row";
+import { keepEditorFocused } from "./input/presentation";
+import { resolveComposerVoiceMode, type MessageInputKeyboardActionKind } from "./input/state";
 import { resolveActiveSendBehavior } from "./input/state";
 import type { ActionDeclined, ActionInvocation } from "@/actions";
 import { submitAgentInput } from "@/composer/submit";
@@ -242,14 +244,6 @@ function resolveIsComposerLocked(
   isSubmitLoading: boolean,
 ): boolean {
   return submitBehavior === "preserve-and-lock" && isSubmitLoading;
-}
-
-function resolveIsVoiceModeForAgent(
-  voice: ReturnType<typeof useVoiceOptional>,
-  serverId: string,
-  agentId: string,
-): boolean {
-  return voice?.isVoiceModeForAgent(serverId, agentId) ?? false;
 }
 
 function resolveIsDesktopWebBreakpoint(isMobile: boolean): boolean {
@@ -546,29 +540,6 @@ function resolveErrorMessage(error: unknown): string | null {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
   return null;
-}
-
-interface AttemptStartRealtimeVoiceArgs {
-  voice: ReturnType<typeof useVoiceOptional>;
-  isConnected: boolean;
-  hasAgent: boolean;
-  serverId: string;
-  agentId: string;
-  toastErrorRef: { current: (message: string) => void };
-}
-
-function attemptStartRealtimeVoice(args: AttemptStartRealtimeVoiceArgs): void {
-  const { voice, isConnected, hasAgent, serverId, agentId, toastErrorRef } = args;
-  if (!voice || !isConnected || !hasAgent) return;
-  if (voice.isVoiceSwitching) return;
-  if (voice.isVoiceModeForAgent(serverId, agentId)) return;
-  void voice.startVoice(serverId, agentId).catch((error) => {
-    console.error("[Composer] Failed to start voice mode", error);
-    const message = resolveErrorMessage(error);
-    if (message && message.trim().length > 0) {
-      toastErrorRef.current(message);
-    }
-  });
 }
 
 function focusMessageInputWithPlatformStrategy(messageInputRef: {
@@ -911,6 +882,7 @@ interface ComposerProps {
   error?: string | null;
 }
 
+const COMPOSER_CONTENT_GAP = SPACING[3];
 const StableMessageInput = memo(MessageInput);
 
 interface ComposerAutocompleteHandle {
@@ -925,6 +897,7 @@ function ComposerAutocompleteBinding({
   inputRef,
   children,
   anchorStyle,
+  anchorTopOffset,
   show,
   ref,
 }: {
@@ -938,6 +911,7 @@ function ComposerAutocompleteBinding({
   inputRef: React.RefObject<MessageInputRef | null>;
   children: React.ReactNode;
   anchorStyle: React.ComponentProps<typeof View>["style"];
+  anchorTopOffset: number | null;
   show: boolean;
   ref: React.Ref<ComposerAutocompleteHandle>;
 }) {
@@ -950,7 +924,7 @@ function ComposerAutocompleteBinding({
     onAutocompleteApplied: () => inputRef.current?.focus(),
   });
   // A recalled message is sent as is; its leading `/command` must not open the picker.
-  const isShown = show && !recall.isShowing(userInput);
+  const isShown = show && anchorTopOffset !== null && !recall.isShowing(userInput);
   const handleKeyPress = autocomplete.onKeyPress;
   useImperativeHandle(ref, () => ({ onKeyPress: (event) => isShown && handleKeyPress(event) }), [
     isShown,
@@ -965,6 +939,7 @@ function ComposerAutocompleteBinding({
     <ComposerAutocomplete
       visible={autocomplete.isVisible && isShown}
       anchorStyle={anchorStyle}
+      anchorTopOffset={anchorTopOffset ?? 0}
       options={autocomplete.options}
       selectedIndex={autocomplete.selectedIndex}
       onSelect={onSelect}
@@ -1002,6 +977,7 @@ interface ComposerCancelButtonProps {
   handleCancelAgent: () => void;
   isConnected: boolean;
   isCancellingAgent: boolean;
+  keepFocus: boolean;
   agentInterruptKeys: ReturnType<typeof useShortcutKeys>;
   t: TFunction;
 }
@@ -1012,6 +988,7 @@ function ComposerCancelButton({
   handleCancelAgent,
   isConnected,
   isCancellingAgent,
+  keepFocus,
   agentInterruptKeys,
   t,
 }: ComposerCancelButtonProps) {
@@ -1028,6 +1005,7 @@ function ComposerCancelButton({
     <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger
         onPress={handleCancelAgent}
+        onPointerDown={keepFocus ? keepEditorFocused : undefined}
         disabled={!isConnected}
         accessibilityLabel={accessibilityLabel}
         accessibilityRole="button"
@@ -1231,6 +1209,15 @@ function ComposerContentImpl({
   toastErrorRef.current = toast.error;
   const lastDockHeightRef = useRef<number | null>(null);
   const voice = useVoiceOptional();
+  const voiceMode = resolveComposerVoiceMode(voice, serverId, agentId);
+  const isLiveVoice = voiceMode === "live";
+  const [liveVoiceAnchorOffset, setLiveVoiceAnchorOffset] = useState<number | null>(null);
+  const handleLiveVoiceLayout = useCallback((event: LayoutChangeEvent) => {
+    setLiveVoiceAnchorOffset(event.nativeEvent.layout.height + COMPOSER_CONTENT_GAP);
+  }, []);
+  useLayoutEffect(() => {
+    if (!isLiveVoice) setLiveVoiceAnchorOffset(null);
+  }, [isLiveVoice]);
   const voiceToggleKeys = useShortcutKeys("paseo/message-input.voice-toggle");
   const agentInterruptKeys = useShortcutKeys("paseo/agent.interrupt");
   const isDictationReady = useIsDictationReady({
@@ -2074,25 +2061,21 @@ function ComposerContentImpl({
       .finally(() => {
         getHostRuntimeStore().settleAgentCancellation(serverId, targetAgentId, requestId);
       });
-    messageInputRef.current?.focus();
-  }, [client, isAgentRunning, isConnected, serverId]);
+    if (!isLiveVoice) messageInputRef.current?.focus();
+  }, [client, isAgentRunning, isConnected, isLiveVoice, serverId]);
 
   const focusMessageInputForKeyboardAction = useCallback(() => {
     focusMessageInputWithPlatformStrategy(messageInputRef);
   }, []);
 
-  const isVoiceModeForAgent = resolveIsVoiceModeForAgent(voice, serverId, agentId);
+  const isVoiceModeForAgent = voiceMode !== "none";
+  const handleStopVoice = useCallback(() => {
+    messageInputRef.current?.stopVoice();
+  }, []);
 
   const handleToggleRealtimeVoice = useCallback(() => {
-    attemptStartRealtimeVoice({
-      voice,
-      isConnected,
-      hasAgent,
-      serverId,
-      agentId,
-      toastErrorRef,
-    });
-  }, [agentId, hasAgent, isConnected, serverId, voice]);
+    if (hasAgent && isConnected) messageInputRef.current?.runKeyboardAction("voice-toggle");
+  }, [hasAgent, isConnected]);
 
   const handleRestoreQueuedMessage = useCallback(
     (message: RestoredQueuedMessage) => {
@@ -2160,6 +2143,7 @@ function ComposerContentImpl({
         handleCancelAgent={handleCancelAgent}
         isConnected={isConnected}
         isCancellingAgent={isCancellingAgent}
+        keepFocus={isLiveVoice}
         agentInterruptKeys={agentInterruptKeys}
         t={t}
       />
@@ -2171,6 +2155,7 @@ function ComposerContentImpl({
       handleCancelAgent,
       isCancellingAgent,
       isConnected,
+      isLiveVoice,
       t,
     ],
   );
@@ -2667,6 +2652,16 @@ function ComposerContentImpl({
             ) : null}
             {isFullscreen ? null : stagedSwitchBannerNode}
             {!isFullscreen && sendErrorNode}
+            {isLiveVoice && voice ? (
+              <LiveVoiceRow
+                isMuted={voice.isMuted}
+                isStopping={voice.phase === "stopping"}
+                compact={isCompactFormFactor}
+                onMute={voice.toggleMute}
+                onStop={handleStopVoice}
+                onLayout={handleLiveVoiceLayout}
+              />
+            ) : null}
 
             <ComposerInputCap fullscreen={isFullscreen}>
               <ComposerAutocompleteBinding
@@ -2675,6 +2670,7 @@ function ComposerContentImpl({
                 recall={recall}
                 inputRef={messageInputRef}
                 anchorStyle={messageInputContainerStyle}
+                anchorTopOffset={isLiveVoice ? liveVoiceAnchorOffset : 0}
                 show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
                 ref={autocompleteRef}
                 configuration={autocompleteConfiguration}
@@ -2762,7 +2758,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     flexShrink: 1,
     width: "100%",
     maxWidth: theme.contentMaxWidth,
-    gap: theme.spacing[3],
+    gap: COMPOSER_CONTENT_GAP,
   },
   messageInputContainer: {
     flexShrink: 1,

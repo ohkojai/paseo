@@ -26,6 +26,7 @@ function rectWithin(anchor: HTMLElement, host: HTMLElement): AnchorRect {
 export function PopoverFrame({
   anchorRef,
   anchorAtRest,
+  anchorTopOffset,
   reservedLift,
   children,
 }: PopoverFrameProps): ReactElement {
@@ -56,7 +57,7 @@ export function PopoverFrame({
     left: anchor.x,
     width: anchor.width,
     ...placeAboveAnchor({
-      anchorTop: anchor.y,
+      anchorTop: anchor.y - anchorTopOffset,
       hostHeight: anchor.hostHeight,
       reservedLift: reservedLift.value,
       topInset,

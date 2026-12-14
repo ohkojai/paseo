@@ -68,7 +68,7 @@ import { DictationOverlay } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
-import { useVoiceOptional } from "@/contexts/voice-context";
+import { useVoiceOptional, useVoiceRuntimeOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
 import {
@@ -98,7 +98,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
 import { useComposerHeight } from "./height";
-import { ComposerInputPresentation } from "./presentation";
+import { ComposerInputPresentation, keepEditorFocused } from "./presentation";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { pasteLinkedClipboardText } from "@/composer/pasted-text";
 import type { NativePastedFile } from "@/composer/native-pasted-image";
@@ -119,7 +119,8 @@ import {
   computeCanStartDictation,
   resolveAlternateSendAction,
   resolveComposerSubmitBehavior,
-  resolveComposerSurfacePresentation,
+  resolveComposerVoiceMode,
+  resolveComposerVoicePresentation,
   resolveComposerSurfaceText,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
@@ -238,6 +239,7 @@ export interface MessageInputRef {
   focus: () => void;
   blur: () => void;
   isFocused: () => boolean;
+  stopVoice: () => void;
   getText: () => string;
   getInputSnapshot: () => ComposerInputSnapshot;
   replaceText: (text: string, selection?: { start: number; end: number }) => void;
@@ -531,24 +533,13 @@ interface PasteEffectArgs {
   textarea: HTMLElement | null;
   isConnected: boolean;
   isSubmitLoading: boolean;
-  disabled: boolean;
-  isDictating: boolean;
-  isRealtimeVoiceForCurrentAgent: boolean;
+  canEdit: boolean;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
   onPasteFiles: ((files: File[]) => void) | undefined;
 }
 
 function usePasteEffect(args: PasteEffectArgs): void {
-  const {
-    textarea,
-    isConnected,
-    isSubmitLoading,
-    disabled,
-    isDictating,
-    isRealtimeVoiceForCurrentAgent,
-    onAddImages,
-    onPasteFiles,
-  } = args;
+  const { textarea, isConnected, isSubmitLoading, canEdit, onAddImages, onPasteFiles } = args;
 
   const pasteFiles = useEffectEvent((clipboardData: DataTransfer | null) => {
     if (!isConnected || isSubmitLoading || !onPasteFiles || getIsElectron()) return false;
@@ -567,7 +558,7 @@ function usePasteEffect(args: PasteEffectArgs): void {
 
     let disposed = false;
     const handlePaste = (event: ClipboardEvent) => {
-      if (disabled || isDictating || isRealtimeVoiceForCurrentAgent) return;
+      if (!canEdit) return;
 
       const imageFiles = collectImageFilesFromClipboardData(event.clipboardData);
       const didPasteFiles = pasteFiles(event.clipboardData);
@@ -599,7 +590,7 @@ function usePasteEffect(args: PasteEffectArgs): void {
       disposed = true;
       textarea.removeEventListener?.("paste", handlePaste);
     };
-  }, [disabled, textarea, isConnected, isDictating, isRealtimeVoiceForCurrentAgent, onAddImages]);
+  }, [canEdit, textarea, isConnected, onAddImages]);
 }
 
 function useAutoFocusOnWebEffect(
@@ -655,14 +646,7 @@ function MessageInputOverlay({
 }: {
   showDictationOverlay: boolean;
   showRealtimeOverlay: boolean;
-  voice:
-    | {
-        isMuted: boolean;
-        isVoiceSwitching: boolean;
-        toggleMute: () => void;
-      }
-    | null
-    | undefined;
+  voice: ReturnType<typeof useVoiceOptional>;
   dictationVolume: number;
   dictationDuration: number;
   isDictating: boolean;
@@ -697,7 +681,8 @@ function MessageInputOverlay({
     return (
       <RealtimeVoiceOverlay
         isMuted={voice.isMuted}
-        isSwitching={voice.isVoiceSwitching}
+        isSwitching={voice.isVoiceSwitching && voice.phase !== "starting"}
+        isChangingAgent={voice.phase === "starting"}
         onToggleMute={voice.toggleMute}
         onStop={onRealtimeVoiceStop}
       />
@@ -885,6 +870,7 @@ function VoiceButtonTooltip({
 function SendButtonTooltip({
   shouldShow,
   canPressLoadingButton,
+  isLive,
   onSubmitLoadingPress,
   onDefaultSendAction,
   onLongPressSend,
@@ -902,6 +888,7 @@ function SendButtonTooltip({
 }: {
   shouldShow: boolean;
   canPressLoadingButton: boolean;
+  isLive: boolean;
   onSubmitLoadingPress: (() => void) | undefined;
   onDefaultSendAction: () => void;
   onLongPressSend: () => void;
@@ -922,6 +909,7 @@ function SendButtonTooltip({
     <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger
         onPress={canPressLoadingButton ? onSubmitLoadingPress : onDefaultSendAction}
+        onPointerDown={canPressLoadingButton && isLive ? keepEditorFocused : undefined}
         onLongPress={canPressLoadingButton ? undefined : onLongPressSend}
         disabled={isSendButtonDisabled}
         accessibilityLabel={submitAccessibilityLabel}
@@ -985,14 +973,7 @@ function PrimaryAction({
   return null;
 }
 interface ToggleRealtimeVoiceContext {
-  voice:
-    | {
-        isVoiceSwitching: boolean;
-        isVoiceModeForAgent: (serverId: string, agentId: string) => boolean;
-        startVoice: (serverId: string, agentId: string) => Promise<unknown>;
-      }
-    | null
-    | undefined;
+  voice: ReturnType<typeof useVoiceOptional>;
   voiceServerId: string | undefined;
   voiceAgentId: string | undefined;
   isConnected: boolean;
@@ -1001,20 +982,26 @@ interface ToggleRealtimeVoiceContext {
   handleStopRealtimeVoice: () => Promise<unknown> | void;
   toast: { error: (msg: string) => void };
   interruptBeforeVoiceMessage: string;
+  finishDictationBeforeVoiceMessage: string;
+  isDictationBusy: () => boolean;
   exitFullscreen: () => void;
 }
 
 function toggleRealtimeVoiceImpl(ctx: ToggleRealtimeVoiceContext): void {
-  if (!ctx.voice || !ctx.voiceServerId || !ctx.voiceAgentId || !ctx.isConnected || ctx.disabled) {
-    return;
-  }
-  if (ctx.voice.isVoiceSwitching) return;
-  if (ctx.voice.isVoiceModeForAgent(ctx.voiceServerId, ctx.voiceAgentId)) {
+  if (!ctx.voice || !ctx.voiceServerId || !ctx.voiceAgentId) return;
+  const isActive = ctx.voice.isVoiceModeForAgent(ctx.voiceServerId, ctx.voiceAgentId);
+  const canStopSwitch = isActive && ctx.voice.phase === "starting";
+  if (!canStopSwitch && (!ctx.isConnected || ctx.disabled || ctx.voice.isVoiceSwitching)) return;
+  if (isActive) {
     void ctx.handleStopRealtimeVoice();
     return;
   }
   if (ctx.isAgentRunning) {
     ctx.toast.error(ctx.interruptBeforeVoiceMessage);
+    return;
+  }
+  if (ctx.isDictationBusy()) {
+    ctx.toast.error(ctx.finishDictationBeforeVoiceMessage);
     return;
   }
   ctx.exitFullscreen();
@@ -1124,29 +1111,19 @@ function queueMessageImpl(ctx: QueueMessageContext): void {
   ctx.onMinimizeHeight();
 }
 
-function computeIsRealtimeVoiceForAgent(
-  voice: { isVoiceModeForAgent: (serverId: string, agentId: string) => boolean } | null | undefined,
-  voiceServerId: string | undefined,
-  voiceAgentId: string | undefined,
-): boolean {
-  if (!voice || !voiceServerId || !voiceAgentId) return false;
-  return voice.isVoiceModeForAgent(voiceServerId, voiceAgentId);
-}
-
-function computeShouldShowDictationOverlay(
-  isDictating: boolean,
-  isDictationProcessing: boolean,
-  dictationStatus: string,
-): boolean {
-  return isDictating || isDictationProcessing || dictationStatus === "failed";
-}
-
-function computeIsDictationStartEnabled(
-  isReadyForDictation: boolean | undefined,
-  isConnected: boolean,
-  disabled: boolean,
-): boolean {
-  return (isReadyForDictation ?? isConnected) && !disabled;
+function computeIsDictationStartEnabled(input: {
+  isReadyForDictation: boolean | undefined;
+  isConnected: boolean;
+  disabled: boolean;
+  voice: ReturnType<typeof useVoiceOptional>;
+  isVoiceForCurrentAgent: boolean;
+  isDictating: boolean;
+}): boolean {
+  const canUseMic =
+    (input.voice?.phase ?? "disabled") === "disabled" ||
+    input.isVoiceForCurrentAgent ||
+    input.isDictating;
+  return canUseMic && (input.isReadyForDictation ?? input.isConnected) && !input.disabled;
 }
 
 function resolveMaxInputHeight(windowHeight: number, compact: boolean): number {
@@ -1330,10 +1307,10 @@ function resolvePresentationSendDisabled(input: {
 function shouldShowFullscreenControl(
   compact: boolean,
   readOnly: boolean,
-  overlayVisible: boolean,
+  allowsFullscreen: boolean,
   renderedLines: number,
 ) {
-  return compact && !readOnly && !overlayVisible && renderedLines > 2;
+  return compact && !readOnly && allowsFullscreen && renderedLines > 2;
 }
 
 export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
@@ -1399,6 +1376,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const discGlyphSize = TOOLBAR_DISC_GLYPH_SIZES[controlSizing];
     const toast = useToast();
     const voice = useVoiceOptional();
+    const voiceRuntime = useVoiceRuntimeOptional();
+    const voiceMode = resolveComposerVoiceMode(voice, voiceServerId, voiceAgentId);
+    const isRealtimeVoiceForCurrentAgent = voiceMode !== "none";
+    const isLive = voiceMode === "live";
     const voiceMuteToggleKeys = useShortcutKeys("paseo/message-input.voice-mute-toggle");
     const dictationToggleKeys = useShortcutKeys("paseo/message-input.dictation-toggle");
     const focusInputKeys = useShortcutKeys("paseo/message-input.focus");
@@ -1497,7 +1478,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const resetComposerHeight = measuredComposerHeight?.reset;
 
     const exitFullscreen = useCallback(() => editingSession.setFullscreen(false), [editingSession]);
-    const enterFullscreen = useCallback(() => editingSession.setFullscreen(true), [editingSession]);
 
     // The conversation sizes itself against the inline composer; fullscreen covers it.
     const handleComposerLayout = useCallback(
@@ -1545,6 +1525,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         textInputRef.current?.focus();
       },
       isFocused: () => textInputRef.current?.isFocused() ?? false,
+      stopVoice: handleRealtimeVoiceStop,
       blur: () => {
         textInputRef.current?.blur();
       },
@@ -1562,6 +1543,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         runMessageInputKeyboardAction(action, {
           focusInput: () => textInputRef.current?.focus(),
           isDictationRecording: isDictationActive,
+          allowsDictation: !isLive,
           markTranscriptForSend: () => {
             sendAfterTranscriptRef.current = true;
           },
@@ -1645,28 +1627,24 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       mode: "dictation",
     });
 
-    const canStartDictation = useCallback(
-      () =>
-        computeCanStartDictation({
-          client,
-          isReadyForDictation,
-          disabled,
-          dictationUnavailableMessage,
-        }),
-      [client, disabled, dictationUnavailableMessage, isReadyForDictation],
-    );
+    const canStartDictation = useCallback(() => {
+      const phase = voiceRuntime?.getSnapshot().phase ?? voice?.phase ?? "disabled";
+      if (phase !== "disabled") return false;
+      return computeCanStartDictation({
+        client,
+        isReadyForDictation,
+        disabled,
+        dictationUnavailableMessage,
+      });
+    }, [client, disabled, dictationUnavailableMessage, isReadyForDictation, voice, voiceRuntime]);
 
     const canConfirmDictation = useCallback(() => client?.isConnected ?? false, [client]);
     const isConnected = client?.isConnected ?? false;
-    const isDictationStartEnabled = computeIsDictationStartEnabled(
-      isReadyForDictation,
-      isConnected,
-      disabled,
-    );
 
     const {
       isRecording: isDictating,
       isRecordingActive: isDictationActive,
+      isBusy: isDictationBusy,
       isProcessing: isDictationProcessing,
       partialTranscript: _dictationPartialTranscript,
       volume: dictationVolume,
@@ -1689,19 +1667,36 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       enableDuration: true,
     });
 
-    const isRealtimeVoiceForCurrentAgent = computeIsRealtimeVoiceForAgent(
+    const isDictationStartEnabled = computeIsDictationStartEnabled({
+      isReadyForDictation,
+      isConnected,
+      disabled,
       voice,
-      voiceServerId,
-      voiceAgentId,
-    );
-    const showDictationOverlay = computeShouldShowDictationOverlay(
+      isVoiceForCurrentAgent: isRealtimeVoiceForCurrentAgent,
+      isDictating,
+    });
+
+    const {
+      showDictationOverlay,
+      showVoiceOverlay,
+      showOverlay,
+      surface: surfacePresentation,
+      canEdit,
+      allowsFullscreen,
+    } = resolveComposerVoicePresentation({
+      voiceMode,
       isDictating,
       isDictationProcessing,
       dictationStatus,
-    );
-    const showRealtimeOverlay = isRealtimeVoiceForCurrentAgent;
-    const showOverlay = showDictationOverlay || showRealtimeOverlay;
-    const surfacePresentation = resolveComposerSurfacePresentation(showOverlay);
+      disabled,
+    });
+    const enterFullscreen = useCallback(() => {
+      if (allowsFullscreen) editingSession.setFullscreen(true);
+    }, [allowsFullscreen, editingSession]);
+
+    useLayoutEffect(() => {
+      if (isRealtimeVoiceForCurrentAgent && isFullscreen) exitFullscreen();
+    }, [exitFullscreen, isFullscreen, isRealtimeVoiceForCurrentAgent]);
 
     useEffect(() => {
       if (isDictating || isDictationProcessing) {
@@ -1711,10 +1706,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     }, [dictationStatus, isDictating, isDictationProcessing]);
 
     useEffect(() => {
-      if (showRealtimeOverlay) {
-        clearDictationStartError();
-      }
-    }, [showRealtimeOverlay, clearDictationStartError]);
+      if (isRealtimeVoiceForCurrentAgent) clearDictationStartError();
+    }, [isRealtimeVoiceForCurrentAgent, clearDictationStartError]);
 
     const startDictationIfAvailable = useCallback(() => {
       clearDictationStartError();
@@ -1803,6 +1796,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleStopRealtimeVoice,
         toast,
         interruptBeforeVoiceMessage: t("composer.voice.interruptBeforeVoice"),
+        finishDictationBeforeVoiceMessage: t("composer.voice.finishDictationBeforeVoice"),
+        isDictationBusy,
         exitFullscreen,
       });
     }, [
@@ -1811,6 +1806,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       exitFullscreen,
       isAgentRunning,
       isConnected,
+      isDictationBusy,
       t,
       toast,
       voice,
@@ -1905,9 +1901,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     usePasteEffect({
       textarea: webTextArea,
       isConnected,
-      disabled,
-      isDictating,
-      isRealtimeVoiceForCurrentAgent,
+      canEdit,
       onAddImages,
       onPasteFiles,
       isSubmitLoading,
@@ -2182,6 +2176,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           voiceModeContent={voiceModeContent}
           shouldShow
           canPressLoadingButton={canPressLoadingButton}
+          isLive={isLive}
           onSubmitLoadingPress={onSubmitLoadingPress}
           onDefaultSendAction={handleDefaultSendAction}
           onLongPressSend={handleLongPressSend}
@@ -2203,6 +2198,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         activeActionContent,
         voiceModeContent,
         canPressLoadingButton,
+        isLive,
         onSubmitLoadingPress,
         handleDefaultSendAction,
         handleLongPressSend,
@@ -2242,7 +2238,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             onChangeText={handleInputChange}
             onFocus={handleInputFocus}
             onBlur={handleInputBlur}
-            editable={!isDictating && !isRealtimeVoiceForCurrentAgent && !disabled}
+            editable={canEdit}
             scrollEnabled={isComposerScrollEnabled}
             autoFocus={false}
             submitBehavior={composerSubmitBehavior}
@@ -2278,9 +2274,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleInputChange,
         handleInputFocus,
         handleInputBlur,
-        isDictating,
-        isRealtimeVoiceForCurrentAgent,
-        disabled,
+        canEdit,
         isComposerScrollEnabled,
         composerSubmitBehavior,
         shouldHandleKeyPress,
@@ -2315,7 +2309,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const toolbar = useMemo(
       () => (
         <>
-          {!isFullscreen && !showOverlay && dictationStartError ? (
+          {!isFullscreen && !showOverlay && !isLive && dictationStartError ? (
             <Text accessibilityRole="alert" style={styles.dictationStartError}>
               {t(`message.dictation.${dictationStartError}`)}
             </Text>
@@ -2342,7 +2336,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               <View style={styles.rightButtonGroup}>
                 {beforeVoiceContent}
                 <VoiceButtonTooltip
-                  visible={mode.showVoice}
+                  visible={mode.showVoice && !isLive}
                   onVoicePress={handleVoicePress}
                   isDictationStartEnabled={isDictationStartEnabled}
                   voiceButtonAccessibilityLabel={voiceButtonAccessibilityLabel}
@@ -2373,6 +2367,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         beforeVoiceContent,
         mode.showVoice,
         showOverlay,
+        isLive,
         dictationStartError,
         handleVoicePress,
         isDictationStartEnabled,
@@ -2394,7 +2389,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         >
           <MessageInputOverlay
             showDictationOverlay={showDictationOverlay}
-            showRealtimeOverlay={showRealtimeOverlay}
+            showRealtimeOverlay={showVoiceOverlay}
             voice={voice}
             dictationVolume={dictationVolume}
             dictationDuration={dictationDuration}
@@ -2415,7 +2410,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         overlayContainerStyle,
         surfacePresentation.overlay.pointerEvents,
         showDictationOverlay,
-        showRealtimeOverlay,
+        showVoiceOverlay,
         voice,
         dictationVolume,
         dictationDuration,
@@ -2467,7 +2462,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           showFullscreenButton={shouldShowFullscreenControl(
             isCompact,
             readOnly,
-            showOverlay,
+            allowsFullscreen,
             renderedLines,
           )}
           onEnter={enterFullscreen}

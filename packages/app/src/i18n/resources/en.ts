@@ -179,11 +179,13 @@ export const en = {
       voiceMode: "Voice mode",
       unmuteVoiceMode: "Unmute Voice mode",
       muteVoiceMode: "Mute Voice mode",
+      stopVoice: "Stop voice",
       stopDictation: "Stop dictation",
       startDictation: "Start dictation",
       unmuteVoice: "Unmute voice",
       muteVoice: "Mute voice",
       dictation: "Dictation",
+      finishDictationBeforeVoice: "Finish dictation before starting voice mode",
       interruptBeforeVoice: "Interrupt the agent before starting voice mode",
     },
     queue: {

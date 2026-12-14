@@ -7,6 +7,8 @@ import {
   resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
+  resolveComposerVoiceMode,
+  resolveComposerVoicePresentation,
   resolveGlyphRailOffset,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
@@ -21,7 +23,13 @@ import {
 const connected = { isConnected: true } as never;
 const disconnected = { isConnected: false } as never;
 
-function createDictationKeyboard({ startsRecording }: { startsRecording: boolean }) {
+function createDictationKeyboard({
+  startsRecording,
+  allowsDictation = true,
+}: {
+  startsRecording: boolean;
+  allowsDictation?: boolean;
+}) {
   let isRecording = false;
   const actions: string[] = [];
 
@@ -30,6 +38,7 @@ function createDictationKeyboard({ startsRecording }: { startsRecording: boolean
     pressDictationShortcut: () =>
       runMessageInputKeyboardAction("dictation-toggle", {
         focusInput: () => undefined,
+        allowsDictation,
         isDictationRecording: () => isRecording,
         markTranscriptForSend: () => actions.push("send transcript"),
         startDictation: () => {
@@ -61,6 +70,114 @@ describe("composer surface presentation", () => {
       input: { opacity: 0, pointerEvents: "none" },
       overlay: { opacity: 1, pointerEvents: "auto" },
     });
+  });
+});
+
+describe("composer voice presentation", () => {
+  it.each([
+    { sameAgent: false, live: true, mode: "none" },
+    { sameAgent: true, live: false, mode: "overlay" },
+    { sameAgent: true, live: true, mode: "live" },
+  ])("scopes the voice mode to the active agent ($mode)", ({ sameAgent, live, mode }) => {
+    const voice = {
+      isRealtimeVoiceLive: live,
+      isVoiceModeForAgent: (serverId: string, agentId: string) =>
+        sameAgent && serverId === "host" && agentId === "agent",
+    };
+
+    expect(resolveComposerVoiceMode(voice, "host", "agent")).toBe(mode);
+    expect(resolveComposerVoiceMode(voice, "other host", "agent")).toBe("none");
+  });
+
+  it.each([
+    { active: false, live: false, mode: "none" },
+    { active: true, live: false, mode: "overlay" },
+    { active: true, live: true, mode: "live" },
+  ])("shows $mode during a start (already active: $active)", ({ active, live, mode }) => {
+    const startingVoice = {
+      phase: "starting" as const,
+      isRealtimeVoiceLive: live,
+      isVoiceModeForAgent: () => active,
+    };
+
+    expect(resolveComposerVoiceMode(startingVoice, "host", "agent")).toBe(mode);
+  });
+
+  it.each([
+    {
+      voiceMode: "none",
+      dictationStatus: "idle",
+      canEdit: true,
+      allowsFullscreen: true,
+      overlay: false,
+    },
+    {
+      voiceMode: "none",
+      dictationStatus: "recording",
+      canEdit: false,
+      allowsFullscreen: false,
+      overlay: true,
+    },
+    {
+      voiceMode: "none",
+      dictationStatus: "processing",
+      canEdit: true,
+      allowsFullscreen: false,
+      overlay: true,
+    },
+    {
+      voiceMode: "none",
+      dictationStatus: "failed",
+      canEdit: true,
+      allowsFullscreen: false,
+      overlay: true,
+    },
+    {
+      voiceMode: "overlay",
+      dictationStatus: "idle",
+      canEdit: false,
+      allowsFullscreen: false,
+      overlay: true,
+    },
+    {
+      voiceMode: "live",
+      dictationStatus: "idle",
+      canEdit: true,
+      allowsFullscreen: false,
+      overlay: false,
+    },
+    {
+      voiceMode: "live",
+      dictationStatus: "failed",
+      canEdit: true,
+      allowsFullscreen: false,
+      overlay: false,
+    },
+  ] as const)(
+    "preserves editing and overlay behavior for $voiceMode / $dictationStatus",
+    ({ voiceMode, dictationStatus, canEdit, allowsFullscreen, overlay }) => {
+      const presentation = resolveComposerVoicePresentation({
+        voiceMode,
+        isDictating: dictationStatus === "recording",
+        isDictationProcessing: dictationStatus === "processing",
+        dictationStatus,
+        disabled: false,
+      });
+
+      expect(presentation).toMatchObject({
+        canEdit,
+        allowsFullscreen,
+        showOverlay: overlay,
+        surface: resolveComposerSurfacePresentation(overlay),
+      });
+    },
+  );
+
+  it("handles the dictation shortcut without starting dictation during a call", () => {
+    const keyboard = createDictationKeyboard({ startsRecording: true, allowsDictation: false });
+
+    expect(keyboard.pressDictationShortcut()).toBe(true);
+    expect(keyboard.actions).toEqual([]);
   });
 });
 

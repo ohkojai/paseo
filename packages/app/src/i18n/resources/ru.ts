@@ -182,11 +182,13 @@ export const ru: TranslationResources = {
       voiceMode: "Голосовой режим",
       unmuteVoiceMode: "Включить голосовой режим",
       muteVoiceMode: "Отключить голосовой режим",
+      stopVoice: "Остановить голосовой режим",
       stopDictation: "Остановить диктовку",
       startDictation: "Начать диктовку",
       unmuteVoice: "Включить звук",
       muteVoice: "Отключить голос",
       dictation: "Диктовка",
+      finishDictationBeforeVoice: "Завершите диктовку перед запуском голосового режима",
       interruptBeforeVoice: "Остановите агента перед запуском голосового режима",
     },
     queue: {

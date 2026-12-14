@@ -6,6 +6,7 @@ import { View } from "react-native";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext, SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { RetainedPanel } from "@/components/retained-panel";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { WindowLayoutProvider, WindowLayoutSurface } from "@/window-layout";
@@ -86,6 +87,8 @@ interface ScreenProps {
   panelActive?: boolean;
   inputHeight?: number;
   composerWidth?: number;
+  voiceRowHeight?: number;
+  onSelect?: (option: AutocompleteOption) => void;
   options?: AutocompleteOption[];
   /** Counted up from the best match, which is the last option. */
   selectedFromBest?: number;
@@ -96,6 +99,8 @@ function Screen({
   panelActive = true,
   inputHeight = 120,
   composerWidth = 358,
+  voiceRowHeight = 0,
+  onSelect = ignoreSelection,
   options = OPTIONS,
   selectedFromBest = 0,
 }: ScreenProps): ReactNode {
@@ -104,11 +109,21 @@ function Screen({
       <RetainedPanel active={panelActive}>
         <View style={SCREEN_STYLE}>
           <View style={composerStyle(composerWidth)}>
+            {voiceRowHeight > 0 ? (
+              <View
+                testID="live-voice-row"
+                style={cachedStyle(`voice-row:${voiceRowHeight}`, () => ({
+                  height: voiceRowHeight,
+                  marginBottom: OFFSET_FROM_ANCHOR,
+                }))}
+              />
+            ) : null}
             <AutocompletePopover
               visible={visible}
+              anchorTopOffset={voiceRowHeight > 0 ? voiceRowHeight + OFFSET_FROM_ANCHOR : 0}
               options={options}
               selectedIndex={options.length - 1 - selectedFromBest}
-              onSelect={ignoreSelection}
+              onSelect={onSelect}
             >
               <View testID="composer-input" style={inputStyle(inputHeight)} />
             </AutocompletePopover>
@@ -226,6 +241,26 @@ it("opens with its height bound instead of the bound it had while closed", async
   const settled = popover.style.maxHeight;
   expect(Number.parseFloat(settled)).toBeGreaterThan(0);
   expect(recording.values[0]).toBe(settled);
+});
+
+it("clears the live voice row as it changes height and keeps suggestions selectable", async () => {
+  const onSelect = vi.fn();
+  render(<Screen visible={false} voiceRowHeight={46} onSelect={onSelect} />);
+  render(<Screen visible voiceRowHeight={46} onSelect={onSelect} />);
+  await waitForPopover();
+
+  expect(rectOf("live-voice-row")!.top - rectOf("composer-autocomplete-popover")!.bottom).toBe(
+    OFFSET_FROM_ANCHOR,
+  );
+  await changeAndPaint(<Screen visible voiceRowHeight={50} onSelect={onSelect} />);
+  expect(rectOf("live-voice-row")!.top - rectOf("composer-autocomplete-popover")!.bottom).toBe(
+    OFFSET_FROM_ANCHOR,
+  );
+  await page.getByText("/history", { exact: true }).click();
+  expect(onSelect).toHaveBeenCalledWith(OPTIONS[2]);
+
+  await changeAndPaint(<Screen visible />);
+  expect(placementAgainstComposer()).toEqual({ gap: OFFSET_FROM_ANCHOR, x: 0, width: 0 });
 });
 
 /**

@@ -2,7 +2,7 @@ import type { SendShortcut } from "@/hooks/use-settings";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
-import type { VoiceRuntime } from "@/voice/voice-runtime";
+import type { VoiceRuntime, VoiceRuntimeSnapshot } from "@/voice/voice-runtime";
 
 export type SendBehavior = ActiveTurnBehavior | "queue";
 
@@ -42,6 +42,44 @@ export function resolveComposerSurfacePresentation(
   showOverlay: boolean,
 ): ComposerSurfacePresentation {
   return showOverlay ? OVERLAY_PRESENTATION : INPUT_PRESENTATION;
+}
+
+type ComposerVoiceMode = "none" | "overlay" | "live";
+
+export function resolveComposerVoiceMode(
+  voice:
+    | (Pick<VoiceRuntimeSnapshot, "isRealtimeVoiceLive"> &
+        Pick<VoiceRuntime, "isVoiceModeForAgent">)
+    | null,
+  serverId: string | undefined,
+  agentId: string | undefined,
+): ComposerVoiceMode {
+  if (!voice || !serverId || !agentId) return "none";
+  if (!voice.isVoiceModeForAgent(serverId, agentId)) return "none";
+  return voice.isRealtimeVoiceLive ? "live" : "overlay";
+}
+
+export function resolveComposerVoicePresentation(input: {
+  voiceMode: ComposerVoiceMode;
+  isDictating: boolean;
+  isDictationProcessing: boolean;
+  dictationStatus: string;
+  disabled: boolean;
+}) {
+  const isLive = input.voiceMode === "live";
+  const showVoiceOverlay = input.voiceMode === "overlay";
+  const showDictationOverlay =
+    !isLive &&
+    (input.isDictating || input.isDictationProcessing || input.dictationStatus === "failed");
+  const showOverlay = showVoiceOverlay || showDictationOverlay;
+  return {
+    showVoiceOverlay,
+    showDictationOverlay,
+    showOverlay,
+    surface: resolveComposerSurfacePresentation(showOverlay),
+    canEdit: !input.disabled && !showVoiceOverlay && (isLive || !input.isDictating),
+    allowsFullscreen: !isLive && !showOverlay,
+  };
 }
 
 interface StopRealtimeVoiceContext {
@@ -114,6 +152,7 @@ export type MessageInputKeyboardActionKind =
 interface MessageInputKeyboardActions {
   focusInput: () => void;
   isDictationRecording: () => boolean;
+  allowsDictation: boolean;
   markTranscriptForSend: () => void;
   confirmDictation: () => void | Promise<void>;
   cancelDictation: () => void | Promise<void>;
@@ -202,7 +241,7 @@ export function runMessageInputKeyboardAction(
     return true;
   }
   if (action === "send" || action === "dictation-confirm") {
-    if (actions.isDictationRecording()) {
+    if (actions.allowsDictation && actions.isDictationRecording()) {
       actions.markTranscriptForSend();
       void actions.confirmDictation();
       return true;
@@ -227,6 +266,7 @@ export function runMessageInputKeyboardAction(
     return false;
   }
   if (action === "dictation-toggle") {
+    if (!actions.allowsDictation) return true;
     if (actions.isDictationRecording()) {
       actions.markTranscriptForSend();
       void actions.confirmDictation();

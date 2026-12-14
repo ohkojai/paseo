@@ -183,11 +183,13 @@ export const fr: TranslationResources = {
       voiceMode: "Mode vocal",
       unmuteVoiceMode: "Réactiver le micro du mode vocal",
       muteVoiceMode: "Couper le micro du mode vocal",
+      stopVoice: "Arrêter la voix",
       stopDictation: "Arrêter la dictée",
       startDictation: "Démarrer la dictée",
       unmuteVoice: "Réactiver le micro",
       muteVoice: "Couper le micro",
       dictation: "Dictée",
+      finishDictationBeforeVoice: "Terminez la dictée avant d’activer le mode vocal",
       interruptBeforeVoice: "Interrompez l’agent avant de démarrer le mode vocal",
     },
     queue: {

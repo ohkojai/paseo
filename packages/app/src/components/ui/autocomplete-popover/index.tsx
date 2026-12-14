@@ -27,6 +27,8 @@ interface AutocompletePopoverProps {
   visible: boolean;
   children: ReactNode;
   anchorStyle?: StyleProp<ViewStyle>;
+  /** Space above the measured anchor that the popover must clear. */
+  anchorTopOffset?: number;
   options: readonly AutocompleteOption[];
   selectedIndex: number;
   onSelect: (option: AutocompleteOption) => void;
@@ -37,6 +39,7 @@ export function AutocompletePopover({
   visible,
   children,
   anchorStyle,
+  anchorTopOffset = 0,
   options,
   selectedIndex,
   onSelect,
@@ -129,6 +132,7 @@ export function AutocompletePopover({
             <PopoverFrame
               anchorRef={anchorRef}
               anchorAtRest={anchorAtRest}
+              anchorTopOffset={anchorTopOffset}
               reservedLift={anchor.reservedLift}
             >
               <Autocomplete

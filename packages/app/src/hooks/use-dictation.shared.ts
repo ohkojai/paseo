@@ -17,6 +17,7 @@ export interface UseDictationOptions {
 export interface UseDictationResult {
   isRecording: boolean;
   isRecordingActive: () => boolean;
+  isBusy: () => boolean;
   isProcessing: boolean;
   partialTranscript: string;
   volume: number;

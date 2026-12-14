@@ -182,11 +182,13 @@ export const ja: TranslationResources = {
       voiceMode: "音声モード",
       unmuteVoiceMode: "音声モードのミュートを解除",
       muteVoiceMode: "音声モードをミュート",
+      stopVoice: "音声を停止",
       stopDictation: "音声入力を停止",
       startDictation: "音声入力を開始",
       unmuteVoice: "音声のミュートを解除",
       muteVoice: "音声をミュート",
       dictation: "音声入力",
+      finishDictationBeforeVoice: "音声モードを開始する前に音声入力を完了してください",
       interruptBeforeVoice: "音声モードを開始する前にエージェントを中断してください",
     },
     queue: {

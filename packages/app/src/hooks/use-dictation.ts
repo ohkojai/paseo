@@ -79,6 +79,15 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     cancelling: false,
   });
 
+  const isBusy = useCallback(
+    () =>
+      actionGateRef.current.starting ||
+      actionGateRef.current.cancelling ||
+      isRecordingRef.current ||
+      isProcessingRef.current,
+    [],
+  );
+
   const senderRef = useRef<DictationStreamSender | null>(null);
   if (!senderRef.current) {
     senderRef.current = new DictationStreamSender({
@@ -237,6 +246,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       onErrorRef.current?.(err);
     },
     onInterruption: () => {
+      if (isProcessingRef.current) return;
       try {
         senderRef.current?.cancel();
       } catch {
@@ -468,6 +478,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   return {
     isRecording,
     isRecordingActive,
+    isBusy,
     isProcessing,
     partialTranscript,
     volume: audio.volume,
