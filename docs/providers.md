@@ -143,7 +143,7 @@ Keep the curated Claude catalog: `supportedModels()` has historically omitted ol
 
 Paseo tools are not implemented as MCP tools internally. They live in a shared tool catalog under `packages/server/src/server/agent/tools/`; MCP is only the fallback adapter. The daemon resolves `agents.providers.<provider>.paseoTools` by the exact provider ID. The catalog policy belongs to the caller: it filters the tools exposed to the current agent. When that agent calls `create_agent`, the child receives the policy for the child provider ID; the caller's policy is not inherited.
 
-A provider that can register runtime tools directly should set `supportsNativePaseoTools: true` and consume the already-filtered `launchContext.paseoTools` in `createSession`/`resumeSession`. When native tools are present, `AgentManager` strips the internal Paseo MCP server from the provider launch config so the provider does not receive the same tools twice. Providers that only know MCP should keep `supportsMcpServers: true` and let the daemon inject `/mcp/agents`; the MCP server builds the same policy-filtered catalog for that caller. Filtering is enforced at catalog registration in both paths. Browser tools remain subject to the daemon browser-tools setting and browser-host availability.
+A provider that can register runtime tools directly should set `supportsNativePaseoTools: true` and consume the already-filtered `launchContext.paseoTools` in `createSession`/`resumeSession`. When native tools are selected, `AgentManager` skips `/mcp/agents` injection and mints no per-agent MCP token. `internal: true` sessions and sessions with a user-configured `mcpServers.paseo` skip native Paseo tools, matching the HTTP MCP path. Providers that only know MCP should keep `supportsMcpServers: true` and let the daemon inject `/mcp/agents`; the MCP server builds the same policy-filtered catalog for that caller. Filtering is enforced at catalog registration in both paths. Browser tools remain subject to the daemon browser-tools setting and browser-host availability.
 
 Pi is a process-backed provider. Paseo requires the user to have the `pi` binary installed and talks to it through `pi --mode rpc`; the server package does not embed Pi's SDK/runtime packages.
 
@@ -285,7 +285,12 @@ remains the time the response or announcement was generated. Refresh keeps settl
 until the next result, so unchanged discovery sends freshness without another model body.
 
 The app's snapshot cache owns compact expansion and stores one body per server/hash, with separate
-directory/hash/freshness records under the same byte budget. Missing bodies share a React Query
+directory/hash/freshness records under the same byte budget. A directory record is a pointer to a
+body. Every snapshot request names the hashes of the bodies the app holds (`knownHashes`), whichever
+directory they came from, and the daemon answers with the hash alone when the directory's current
+catalogue is one of them. Do not tell a client which providers vary by directory: two directories
+agree when their hashes agree, and a directory-scoped provider that returns the same list hashes the
+same. Missing bodies share a React Query
 request; directory queries cancel superseded pulls before accepting pushes. Default SDK clients
 keep expanded entries and full updates. Only callers that own materialization opt into wire snapshots.
 Keep the full encoding for older clients; compact-snapshot support alone does not imply reference support.
